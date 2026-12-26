@@ -10,6 +10,10 @@ Built with [Tauri 2](https://tauri.app), React and TypeScript.
 
 You need [Node.js](https://nodejs.org) 22 or newer. The desktop app also needs [Rust and the Tauri prerequisites](https://tauri.app/start/prerequisites/).
 
+**On Windows, the easy way:** install Node.js, then double-click `Run WineWood.bat`. The first run downloads what it needs, and after that it opens straight in your browser.
+
+Or run it from a terminal:
+
 ```bash
 npm install
 ```
