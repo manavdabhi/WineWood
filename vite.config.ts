@@ -5,6 +5,6 @@ export default defineConfig({
   plugins: [react()],
   base: './',
   clearScreen: false,
-  server: { port: 1420, strictPort: true, watch: { ignored: ['**/src-tauri/**'] } },
+  server: { port: 1420, strictPort: true, watch: { ignored: ['**/src-tauri/**', '**/backend/**'] } },
   build: { target: 'es2022' },
 })

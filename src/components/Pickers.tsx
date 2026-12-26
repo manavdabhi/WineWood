@@ -6,13 +6,13 @@ import { usePopover } from './usePopover'
 
 export function AgentPicker() {
   const { kind, agent, pickAgent } = useApp()
-  const { open, setOpen, ref } = usePopover()
+  const { open, setOpen, ref, shown, menu } = usePopover()
   const now = agentById(agent[kind]), Icon = now.icon
   return (
     <div className="picker" ref={ref}>
-      <button className="pill" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)} title="Choose agent"><Icon size={16} /><span><em>Agent</em>{now.name}</span><ChevronDown size={14} /></button>
-      {open && (
-        <div className="pop menu agents-menu" role="dialog" aria-label="Choose agent">
+      <button className="pill" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)} title="Choose agent"><Icon size={16} /><span><em>Agent</em>{now.name}</span><ChevronDown size={14} className="turn" /></button>
+      {shown && (
+        <div {...menu} className={`${menu.className} agents-menu`} role="dialog" aria-label="Choose agent">
           <h3>{kind === 'image' ? 'Image agents' : 'Song agents'}</h3>
           <div className="agent-grid">
             {AGENTS.filter(a => a.kind === kind).map(a => (
@@ -27,13 +27,13 @@ export function AgentPicker() {
 
 export function ModelPicker() {
   const { kind, model, pickModel, why, fitOf, setPage } = useApp()
-  const { open, setOpen, ref } = usePopover()
+  const { open, setOpen, ref, shown, menu } = usePopover()
   const now = modelById(model[kind])
   return (
     <div className="picker" ref={ref}>
-      <button className="pill" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)} title="Choose model"><Box size={16} /><span><em>Model</em>{now.name}</span><ChevronDown size={14} /></button>
-      {open && (
-        <div className="pop menu models-menu" role="dialog" aria-label="Choose model">
+      <button className="pill" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)} title="Choose model"><Box size={16} /><span><em>Model</em>{now.name}</span><ChevronDown size={14} className="turn" /></button>
+      {shown && (
+        <div {...menu} className={`${menu.className} models-menu`} role="dialog" aria-label="Choose model">
           <h3>{kind === 'image' ? 'Image models' : 'Music models'}</h3>
           {MODELS.filter(m => m.kind === kind).map(m => {
             const no = why(m.id), f = fitOf(m.id)
