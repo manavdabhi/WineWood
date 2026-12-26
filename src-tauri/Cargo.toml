@@ -1,0 +1,17 @@
+[package]
+name = "winewood"
+version = "1.0.0"
+description = "Your local AI creation studio"
+edition = "2021"
+
+[lib]
+name = "winewood_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+sysinfo = { version = "0.35", default-features = false, features = ["system"] }
