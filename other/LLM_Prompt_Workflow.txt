@@ -1,0 +1,45 @@
+LLM PROMPT REFINEMENT WORKFLOW
+==============================
+
+          [ 1. USER PROMPT ]
+                  |
+                  v
+   [ 2. LLM READS THE USER PROMPT ]
+                  |
+                  v
++------------------------------------------+
+| 3. DO IT (include)                       |
+|  - Subject                               |
+|  - Action / pose                         |
+|  - Background                            |
+|  - Style                                 |
+|  - Lighting and colors                   |
+|  - Camera angle                          |
+|  - Resolution (size)                     |
++------------------------------------------+
+                  |
+                  v
++------------------------------------------+
+| 4. DO NOT USE (check and remove)         |
+|  - Repeated synonyms                     |
+|  - Mismatches (conflicting instructions) |
+|  - Negative wording (e.g. "no people")   |
+|  - Extra subjects the user did not ask   |
+|  - Unnecessary information               |
+|  - Branded items without permission      |
+|  - Personal information                  |
++------------------------------------------+
+                  |
+                  v
+        [ 5. REFINED PROMPT ]
+                  |
+                  v
+       < 6. IS THE USER HAPPY? > --- NO ---> Edit it or ask the LLM
+                  |                          again, then re-check
+                 YES
+                  |
+                  v
+       [ 7. GENERATE THE IMAGE ]
+                  |
+                  v
+       [ 8. SHOW AND SAVE RESULT ]
