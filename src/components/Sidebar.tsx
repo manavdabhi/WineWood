@@ -1,6 +1,7 @@
 import { Box, History, House, Info, LibraryBig, Monitor, Settings, UserRoundCog, type LucideIcon } from 'lucide-react'
 import { engine } from '../lib/engine'
 import { useApp, type Page } from '../store'
+import { Glide } from './Glide'
 import { Logo, Name } from './Logo'
 
 const NAV: [Page, string, LucideIcon][] = [
@@ -21,17 +22,17 @@ export function Sidebar() {
         <path fill="url(#h2)" d="M0 92C26 70 62 66 92 44 116 26 138 18 157 18V150H0Z" />
       </svg>
       <div className="brand"><Logo /><b><Name /></b></div>
-      <nav>
+      <Glide as="nav" aria-label="Main">
         {NAV.map(([id, label, Icon]) => (
           <button key={id} className={page === id ? 'on' : ''} aria-current={page === id ? 'page' : undefined} aria-label={label} title={label} onClick={() => setPage(id)}>
-            <Icon size={20} strokeWidth={page === id ? 2.3 : 1.9} /><span>{label}</span>
+            <Icon size={20} /><span>{label}</span>
           </button>
         ))}
-      </nav>
+      </Glide>
       <div className="status">
         <i className={engine.demo ? 'dot demo' : 'dot'} />
         <div><b>{engine.status.title}</b><small>{engine.status.detail}</small></div>
-        <Monitor size={19} />
+        <Monitor size={16} />
       </div>
     </aside>
   )

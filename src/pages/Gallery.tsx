@@ -1,6 +1,7 @@
 import { Bookmark, Image, Music, Pencil, RotateCcw, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { Art, Wave } from '../components/Art'
+import { Glide } from '../components/Glide'
 import { agentById } from '../lib/agents'
 import type { Creation, Kind } from '../lib/types'
 import { useApp } from '../store'
@@ -36,8 +37,8 @@ export function Gallery({ savedOnly = false }: { savedOnly?: boolean }) {
   return (
     <div className="inner">
       <div className="title"><div><h1>{savedOnly ? 'Library' : 'Recent Creations'}</h1><p>{savedOnly ? 'The ones you chose to keep.' : 'Everything you made, newest first.'}</p></div>
-        <div className="seg" role="group" aria-label="Show">{([['all', 'All'], ['image', 'Images'], ['music', 'Music']] as const).map(([v, t]) => <button key={v} className={show === v ? 'on' : ''} aria-pressed={show === v} onClick={() => setShow(v)}>{t}</button>)}</div></div>
-      {list.length ? <ul className="grid">{list.map(c => <Item key={c.id} c={c} />)}</ul>
+        <Glide className="seg" role="group" aria-label="Show">{([['all', 'All'], ['image', 'Images'], ['music', 'Music']] as const).map(([v, t]) => <button key={v} className={show === v ? 'on' : ''} aria-pressed={show === v} onClick={() => setShow(v)}>{t}</button>)}</Glide></div>
+      {list.length ? <ul className="grid swap" key={show}>{list.map(c => <Item key={c.id} c={c} />)}</ul>
         : <div className="card empty"><p>{savedOnly ? 'Nothing saved here yet. Use the bookmark on any creation to keep it.' : 'Nothing here yet. Your creations will appear as you make them.'}</p><button className="primary" onClick={() => setPage('home')}>Create something</button></div>}
     </div>
   )

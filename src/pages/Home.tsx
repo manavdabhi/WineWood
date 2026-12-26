@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Composer } from '../components/Composer'
 import { Name } from '../components/Logo'
 import { SettingsPanel } from '../components/SettingsPanel'
@@ -13,17 +13,26 @@ export function Home() {
   const [workPanel, setWorkPanel] = useState(false)
   const panel = active ? workPanel : idlePanel
   const toggle = () => (active ? setWorkPanel(!workPanel) : setIdlePanel(!idlePanel))
+
+  // The prompt box moves when a result appears or closes: slide it there from where it was.
+  const row = useRef<HTMLDivElement>(null), last = useRef({ top: 0, active })
+  useLayoutEffect(() => {
+    const el = row.current!, top = el.getBoundingClientRect().top, was = last.current
+    if (was.active !== active && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+      el.animate([{ transform: `translateY(${was.top - top}px)` }, { transform: 'none' }], { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' })
+    last.current = { top, active }
+  })
+
   return (
     <div className={active ? 'home active' : 'home'}>
       {job ? <Stage job={job} /> : (
         <div className="hero">
-          <span className="version">v1.0.0</span>
           <p className="tag">Create • Explore • Enjoy<i /></p>
           <h1><Name /></h1>
           <p className="lead">Your Local AI Creation Studio</p>
         </div>
       )}
-      <div className={panel ? 'desk-row' : 'desk-row shut'}>
+      <div className="desk-row" ref={row}>
         <Composer panel={panel} onPanel={toggle} />
         <SettingsPanel open={panel} onToggle={toggle} />
       </div>

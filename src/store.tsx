@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { AGENTS } from './lib/agents'
 import { hardware } from './lib/desktop'
 import { engine } from './lib/engine'
@@ -60,6 +61,14 @@ function useStore() {
 
   const set = useCallback((p: Partial<Prefs>) => setPrefs(o => ({ ...o, ...p })), [])
   const setSettings = useCallback((s: Partial<Settings>) => setPrefs(o => ({ ...o, settings: { ...o.settings, ...s } })), [])
+
+  /** Cross-fades the whole window between light and dark where the browser can. */
+  const setTheme = useCallback((theme: Theme) => {
+    const apply = () => { flushSync(() => set({ theme })); document.documentElement.dataset.ww = theme }
+    if (document.documentElement.dataset.ww === theme) return
+    if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) apply()
+    else document.startViewTransition(apply)
+  }, [set])
 
   useEffect(() => { save('ww.prefs', prefs); document.documentElement.dataset.ww = prefs.theme }, [prefs])
   useEffect(() => save('ww.creations', creations), [creations])
@@ -123,7 +132,7 @@ function useStore() {
   }
 
   return {
-    ...prefs, set, setSettings, page, setPage, prompt, setPrompt, files, setFiles, setMode, photoMode, job, creations, notice, setNotice, gpu,
+    ...prefs, set, setTheme, setSettings, page, setPage, prompt, setPrompt, files, setFiles, setMode, photoMode, job, creations, notice, setNotice, gpu,
     why, submit, refine, make, cancel,
     fitOf: (id: string) => fit(modelById(id), prefs.vram),
     pickAgent: (id: string) => {

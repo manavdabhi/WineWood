@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useRef, useState, type CSSProperties } from 'react'
 import { Backdrop } from './components/Backdrop'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
+import { usePresence } from './components/usePresence'
 import { desktop } from './lib/desktop'
 import { About } from './pages/About'
 import { Agents } from './pages/Agents'
@@ -9,12 +10,19 @@ import { Gallery } from './pages/Gallery'
 import { Home } from './pages/Home'
 import { Models } from './pages/Models'
 import { SettingsPage } from './pages/SettingsPage'
-import { useApp } from './store'
+import { useApp, type Page } from './store'
+
+const ORDER: Page[] = ['home', 'library', 'recent', 'agents', 'models', 'settings', 'about']
 
 export function App() {
   const { page, notice, setNotice } = useApp()
   // In a browser the app sits in a frame like a desktop window; in the desktop app it fills the real one.
   const [full, setFull] = useState(desktop)
+  // Pages arrive from the direction the sidebar highlight is travelling.
+  const move = useRef({ page, from: 1 })
+  if (move.current.page !== page) move.current = { page, from: ORDER.indexOf(page) > ORDER.indexOf(move.current.page) ? 1 : -1 }
+  const toast = usePresence(!!notice, 220), words = useRef('')
+  if (notice) words.current = notice
   return (
     <div className={full ? 'desk full' : 'desk'}>
       <div className="window">
@@ -22,7 +30,7 @@ export function App() {
         <Sidebar />
         <div className="body">
           <TopBar full={full} onToggleFull={() => setFull(f => !f)} />
-          <main key={page} className={`page page-${page}`}>
+          <main key={page} className={`page page-${page}`} style={{ '--from': move.current.from } as CSSProperties}>
             {page === 'home' && <Home />}
             {page === 'library' && <Gallery savedOnly />}
             {page === 'recent' && <Gallery />}
@@ -32,7 +40,7 @@ export function App() {
             {page === 'about' && <About />}
           </main>
         </div>
-        {notice && <button className="toast" role="status" onClick={() => setNotice('')}>{notice}</button>}
+        {toast.shown && <button className={toast.leaving ? 'toast leaving' : 'toast'} role="status" onClick={() => setNotice('')}>{words.current}</button>}
       </div>
     </div>
   )

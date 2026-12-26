@@ -29,16 +29,38 @@ if errorlevel 1 goto :installfailed
 copy /y "package-lock.json" "node_modules\.winewood-lock" >nul
 
 :run
+call :api
 echo.
 echo  WineWood is opening in your browser: http://localhost:1420
-echo  Keep this window open while you use it. Close it to stop WineWood.
+echo  Keep both windows open while you use it. Close them to stop WineWood.
 echo.
 call npm run dev -- --open
 if errorlevel 1 goto :runfailed
 exit /b 0
 
 :open
+call :api
 start "" "http://localhost:1420"
+exit /b 0
+
+:api
+rem The API server runs in its own small window. Leave it alone if it is already up.
+if not exist "backend\start.cmd" exit /b 0
+node -e "fetch('http://127.0.0.1:8000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+if not errorlevel 1 exit /b 0
+python -c "import sys;sys.exit(sys.version_info<(3,11))" >nul 2>nul
+if errorlevel 1 goto :nopython
+echo.
+echo  Starting the WineWood API in a second window. The first time takes a few minutes.
+start "WineWood API" /min cmd /k backend\start.cmd
+exit /b 0
+
+:nopython
+echo.
+echo  The API needs Python 3.12, which was not found on this computer.
+echo  WineWood will still open, but it cannot create anything until you install
+echo  Python from https://www.python.org/downloads/ and run this again.
+echo  Tick "Add python.exe to PATH" in the installer.
 exit /b 0
 
 :wrongfolder
