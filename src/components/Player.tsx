@@ -8,6 +8,11 @@ const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60))
 const BARS = 90
 
 export function Player({ c }: { c: Creation }) {
+  if (c.mediaUrl) return <audio controls src={c.mediaUrl} style={{ width: '100%' }} />
+  return <SamplePlayer c={c} />
+}
+
+function SamplePlayer({ c }: { c: Creation }) {
   const a = agentById(c.agentId)
   const data = useMemo(() => synth(c.seed, a.bpm ?? 90, !!a.minor, c.settings.sound), [c.seed, a, c.settings.sound])
   const total = data.length / RATE

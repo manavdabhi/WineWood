@@ -1,7 +1,5 @@
 import { Bookmark, Check, Pencil, Play, RefreshCw, RotateCcw, Sparkles, X } from 'lucide-react'
 import { useState } from 'react'
-import { agentById } from '../lib/agents'
-import { engine } from '../lib/engine'
 import { modelById } from '../lib/models'
 import type { Creation } from '../lib/types'
 import { useApp, useCreation, type Job } from '../store'
@@ -16,13 +14,13 @@ function CheckPrompt({ job }: { job: Checking }) {
   const [text, setText] = useState(() => refined.parts.map(p => p.text).join(''))
   const [lyrics, setLyrics] = useState(refined.lyrics)
   const [editing, setEditing] = useState(false)
-  const agent = agentById(req.agentId), original = refined.parts.map(p => p.text).join('')
+  const original = refined.parts.map(p => p.text).join('')
   return (
     <section className="card stage check" aria-label="Check your prompt">
       <header><h2>Check your prompt</h2><button className="icon" aria-label="Close" onClick={cancel}><X size={18} /></button></header>
       <div className={refined.lyrics != null ? 'cols three' : 'cols'}>
         <div><h3>You wrote</h3><p className="yours">{req.prompt}</p></div>
-        <div><h3>Refined with the {agent.name} agent</h3>
+        <div><h3>Refined prompt</h3>
           {editing ? <textarea id="refined" aria-label="Refined prompt" value={text} autoFocus onChange={e => setText(e.target.value)} />
             : <p className="new">{text === original ? refined.parts.map((p, i) => (p.added ? <mark key={i}>{p.text}</mark> : <span key={i}>{p.text}</span>)) : text}</p>}
         </div>
@@ -52,7 +50,7 @@ function Result({ creation }: { creation: Creation }) {
           {c.lyrics && <p className="lyrics">{c.lyrics}</p>}
           <p>{c.refined}</p>
         </div>
-        <p className="meta">{agentById(c.agentId).name} agent, {modelById(c.modelId).name}, {c.kind === 'image' ? c.settings.resolution : { both: 'voice and music', music: 'music only', voice: 'voice only' }[c.settings.sound]}{engine.demo && <i>Sample result</i>}</p>
+        <p className="meta">{modelById(c.modelId).name}, {c.kind === 'image' ? c.settings.resolution : { both: 'voice and music', music: 'music only', voice: 'voice only' }[c.settings.sound]}{!c.mediaUrl && <i>Sample result</i>}</p>
         <footer>
           <button className="pill" aria-pressed={c.saved} onClick={() => app.toggleSaved(c.id)}><Bookmark size={15} fill={c.saved ? 'currentColor' : 'none'} />{c.saved ? 'In library' : 'Save to library'}</button>
           <button className="pill" onClick={() => app.reuse(c)}><Pencil size={15} />Change</button>
@@ -71,12 +69,12 @@ export function Stage({ job }: { job: Job }) {
     <section className="card stage busy" role="alert"><h2>That did not work</h2><p>{job.message}</p>
       <footer><button className="pill" onClick={cancel}>Close</button><button className="primary" onClick={submit}>Try again</button></footer></section>
   )
-  const making = job.stage === 'making', done = making ? job.done : 0
+  const making = job.stage === 'making'
   return (
     <section className="card stage busy" aria-live="polite">
       <Sparkles className="spark pulse" size={38} fill="currentColor" strokeWidth={1} />
-      <h2>{making ? (job.req.kind === 'image' ? 'Creating your image' : 'Creating your music') : `The ${agentById(job.req.agentId).name} agent is refining your prompt`}</h2>
-      <div className={making ? 'progress' : 'progress loop'} role="progressbar" aria-valuenow={making ? Math.round(done * 100) : undefined}><i style={making ? { width: `${done * 100}%` } : undefined} /></div>
+      <h2>{making ? (job.req.kind === 'image' ? 'Creating your image' : 'Creating your music') : 'Refining your prompt'}</h2>
+      <div className="progress loop" role="progressbar"><i /></div>
       <p>{making ? job.label : 'You can check it before anything is created.'}</p>
       <button className="pill" onClick={cancel}>Cancel</button>
     </section>

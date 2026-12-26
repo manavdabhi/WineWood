@@ -13,7 +13,7 @@ function Attach() {
   const photo = useRef<HTMLInputElement>(null), doc = useRef<HTMLInputElement>(null)
   const add = (type: Attachment['type']) => (e: ChangeEvent<HTMLInputElement>) => {
     const room = type === 'photo' ? 2 - files.filter(f => f.type === 'photo').length : 20
-    const list = [...(e.target.files ?? [])].slice(0, room).map(f => ({ id: crypto.randomUUID(), name: f.name, type, url: type === 'photo' ? URL.createObjectURL(f) : undefined }))
+    const list = [...(e.target.files ?? [])].slice(0, room).map(f => ({ id: crypto.randomUUID(), name: f.name, file: f, type, url: type === 'photo' ? URL.createObjectURL(f) : undefined }))
     setFiles([...files, ...list]); setOpen(false); e.target.value = ''
   }
   const full = files.filter(f => f.type === 'photo').length >= 2
@@ -23,11 +23,11 @@ function Attach() {
       {open && (
         <div className="pop menu attach-menu">
           {kind === 'image' && <button className="row" disabled={full} onClick={() => photo.current?.click()}><Image size={18} /><span><b>Photo</b><small>{full ? 'Two photos at most' : 'Edit one, or add two to merge or follow'}</small></span></button>}
-          <button className="row" onClick={() => doc.current?.click()}><FileText size={18} /><span><b>Document</b><small>Names, facts and text to use</small></span></button>
+          <button className="row" onClick={() => doc.current?.click()}><FileText size={18} /><span><b>Document</b><small>TXT or MD for prompt refinement</small></span></button>
         </div>
       )}
       <input ref={photo} id="photo-file" type="file" accept="image/*" multiple hidden onChange={add('photo')} />
-      <input ref={doc} id="doc-file" type="file" accept=".txt,.md,.pdf,.docx" multiple hidden onChange={add('document')} />
+      <input ref={doc} id="doc-file" type="file" accept=".txt,.md" multiple hidden onChange={add('document')} />
     </div>
   )
 }
@@ -69,7 +69,7 @@ export function Composer({ panel, onPanel }: { panel: boolean; onPanel: () => vo
           </div>
           <div className="actions">
             <button className="pill opt" aria-expanded={panel} onClick={onPanel} title={panel ? 'Hide settings' : 'Show settings'}><SlidersHorizontal size={16} /><span>Options</span></button>
-            <AgentPicker />
+            <span title="Agent integration coming soon"><AgentPicker /></span>
             <ModelPicker />
             <button className="primary" disabled={!prompt.trim() || busy} onClick={submit} title="Ctrl + Enter"><Play size={16} fill="currentColor" />Generate</button>
           </div>
