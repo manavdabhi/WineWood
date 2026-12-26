@@ -14,7 +14,7 @@
       { "title": "WineWood", "width": 1280, "height": 760, "minWidth": 960, "minHeight": 620, "decorations": false, "center": true }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; img-src http://127.0.0.1:8000 'self' data: blob:; media-src http://127.0.0.1:8000 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src http://127.0.0.1:8000 ipc: http://ipc.localhost"
     }
   },
   "bundle": { "active": true, "targets": "all", "category": "GraphicsAndDesign", "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"] }

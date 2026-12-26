@@ -39,7 +39,7 @@ export function SettingsPanel({ open, onToggle }: { open: boolean; onToggle: () 
           </>}
         </div>
         <div className="sub"><SlidersHorizontal size={17} /><b>Advanced Options</b></div>
-        <div className="group">{row('rag', 'Use RAG (with your docs)')}{row('refine', 'Refine Prompt (LLM Agent)')}{row('enhance', 'Auto Enhance Output')}</div>
+        <div className="group">{row('rag', 'Include document text')}{row('refine', 'Refine Prompt')}{kind === 'image' && row('enhance', 'Smooth image seams')}</div>
         <div className="power"><Zap size={21} fill="currentColor" strokeWidth={0} /><span><small>Powered by</small>{llm === 'local' ? 'Local Models' : 'Local Models & API Key'}</span><i className="dot" /></div>
       </>}
     </aside>

@@ -30,19 +30,10 @@ interface Prefs {
 const DEFAULTS: Prefs = {
   theme: 'light', kind: 'image',
   agent: { image: 'travel', music: 'romantic' },
-  model: { image: 'z-image-turbo', music: 'ace-step' },
+  model: { image: 'hidream-o1', music: 'ace-step' },
   settings: { resolution: '1024 × 1024', quality: 'High', sound: 'both', language: 'English', length: 180, rag: true, refine: true, enhance: false },
-  llm: 'local', provider: 'Claude', vram: null, oneAtATime: true,
+  llm: 'api', provider: '', vram: null, oneAtATime: true,
 }
-
-const base = DEFAULTS.settings
-const hours = (n: number) => Date.now() - n * 3600e3
-const samples = (): Creation[] => [
-  { id: 's1', kind: 'image', prompt: 'Morning mist over a mountain lake', refined: 'Morning mist over a mountain lake, wide view with the landmark clearly recognizable, golden hour light, small figures for scale.', agentId: 'travel', modelId: 'z-image-turbo', settings: base, seed: 21, at: hours(1), saved: true },
-  { id: 's2', kind: 'music', prompt: 'A slow song for a rainy evening', refined: 'A slow song for a rainy evening. Style: mellow, dusty drums and warm electric piano, soft tape hiss, 74 BPM, English vocals.', lyrics: '[verse]\nMorning finds the window, light on the floor\nI keep a little song behind the door\n\n[chorus]\nStay a while, let the evening slow\nEvery road I know leads home', agentId: 'lofi', modelId: 'ace-step', settings: base, seed: 8, at: hours(5), saved: true },
-  { id: 's3', kind: 'image', prompt: 'Wine colored silk for a saree border', refined: 'Wine colored silk for a saree border, seamless pattern repeat, visible silk weave, natural drape and fit.', agentId: 'textile', modelId: 'z-image-turbo', settings: base, seed: 5, at: hours(26), saved: false },
-  { id: 's4', kind: 'image', prompt: 'Neon city street at night', refined: 'Neon city street at night, original design with a strong silhouette, painterly key-art style, dramatic rim light.', agentId: 'gaming', modelId: 'hidream-o1', settings: base, seed: 14, at: hours(50), saved: false },
-]
 
 function load<T>(key: string, fallback: T): T {
   try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback } catch { return fallback }
@@ -52,7 +43,7 @@ function save(key: string, value: unknown) {
 }
 function loadPrefs(): Prefs {
   const p = load<Partial<Prefs>>('ww.prefs', {})
-  return { ...DEFAULTS, ...p, agent: { ...DEFAULTS.agent, ...p.agent }, model: { ...DEFAULTS.model, ...p.model }, settings: { ...DEFAULTS.settings, ...p.settings } }
+  return { ...DEFAULTS, ...p, provider: ['Claude', 'GPT', 'Gemini', 'Other'].includes(p.provider ?? '') ? '' : p.provider ?? '', agent: { ...DEFAULTS.agent, ...p.agent }, model: { ...DEFAULTS.model, ...p.model }, settings: { ...DEFAULTS.settings, ...p.settings } }
 }
 
 function useStore() {
@@ -62,7 +53,7 @@ function useStore() {
   const [files, setFiles] = useState<Attachment[]>([])
   const [mode, setMode] = useState<PhotoMode>('edit')
   const [job, setJob] = useState<Job | null>(null)
-  const [creations, setCreations] = useState<Creation[]>(() => load('ww.creations', null) ?? samples())
+  const [creations, setCreations] = useState<Creation[]>(() => load<Creation[]>('ww.creations', []))
   const [notice, setNotice] = useState('')
   const [gpu, setGpu] = useState<string | null>(null)
   const abort = useRef<AbortController | null>(null)
@@ -108,9 +99,10 @@ function useStore() {
     const signal = start()
     setPage('home')
     try {
-      await engine.generate(req, refined, (done, label) => { if (!signal.aborted) setJob({ stage: 'making', req, done, label }) }, signal)
+      setJob({ stage: 'making', req, done: 0, label: 'Waiting for ComfyUI' })
+      const output = await engine.generate(req, refined, lyrics, seed, signal)
       if (signal.aborted) return
-      const creation: Creation = { id: `c${Date.now()}`, kind: req.kind, prompt: req.prompt, refined, lyrics, agentId: req.agentId, modelId: req.modelId, settings: req.settings, seed, at: Date.now(), saved: false }
+      const creation: Creation = { ...output, kind: req.kind, prompt: req.prompt, refined, lyrics, agentId: req.agentId, modelId: req.modelId, settings: req.settings, seed, at: Date.now(), saved: false }
       setCreations(c => [creation, ...c])
       setJob({ stage: 'done', creation })
     } catch (e) { failed(req, signal)(e) }
@@ -125,7 +117,7 @@ function useStore() {
   }
   const submit = () => {
     if (!prompt.trim()) return
-    const req: Request = { kind, prompt, agentId: prefs.agent[kind], modelId: prefs.model[kind], settings, photoMode, attachments: files }
+    const req: Request = { kind, prompt, llm: prefs.llm, provider: prefs.provider, agentId: prefs.agent[kind], modelId: prefs.model[kind], settings, photoMode, attachments: files }
     if (settings.refine) void refine(req, 0)
     else void make(req, prompt.trim(), kind === 'music' && settings.sound !== 'music' ? prompt.trim() : undefined)
   }

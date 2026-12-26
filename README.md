@@ -1,10 +1,10 @@
 # WineWood
 
-A local AI creation studio for images and music. Write a prompt in your own words, an agent refines it, you check it, and a model on your computer makes the result.
+A local AI creation studio for images and music. Write a prompt in your own words, an optional LLM refines it, you check it, and a model on your computer makes the result.
 
 Built with [Tauri 2](https://tauri.app), React and TypeScript.
 
-> **Status:** the interface is complete and runs on a demo engine. No AI models are connected yet, so every image and song is a sample drawn or synthesized in code.
+> Start the [FastAPI backend](backend/README.md) before the UI. See the guide for Windows setup, gateway discovery, ComfyUI checkpoints and model testing.
 
 ## Run it
 
@@ -40,7 +40,7 @@ npm run tauri build
 
 | Path | What it holds |
 |---|---|
-| `src/lib/engine.ts` | The only place the interface talks to AI. Replace `demoEngine` here to connect real models |
+| `src/lib/engine.ts` | FastAPI client for refinement, generation and model discovery |
 | `src/lib/agents.ts` | The 15 image agents and 14 song agents |
 | `src/lib/models.ts` | The models, their memory needs, and which jobs each one can do |
 | `src/store.tsx` | App state, history and the generate flow |
@@ -49,8 +49,6 @@ npm run tauri build
 | `src-tauri` | The desktop shell, with the graphics card check |
 | `docs` | Project definition and workflow charts |
 
-## Not done yet
+## In progress
 
-- Connecting the models, and downloading them from the Models page
-- Reading attached documents (RAG) and photos. Files can be attached, but the demo engine ignores them, and "Generate again" does not keep them
-- Storing API keys. The key field does not save or send anything
+Agent execution, model downloads and indexed document retrieval remain future work. See the backend guide for supported inputs and workflows.

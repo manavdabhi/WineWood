@@ -14,9 +14,11 @@ export interface Settings {
   enhance: boolean
 }
 
-export interface Attachment { id: string; name: string; type: 'photo' | 'document'; url?: string }
+export interface Attachment { id: string; name: string; type: 'photo' | 'document'; file?: File; url?: string }
 
 export interface Request {
+  llm?: 'local' | 'api'
+  provider?: string
   kind: Kind
   prompt: string
   agentId: string
@@ -30,6 +32,7 @@ export interface Request {
 export interface Refined { parts: { text: string; added: boolean }[]; lyrics?: string }
 
 export interface Creation {
+  mediaUrl?: string
   id: string
   kind: Kind
   prompt: string

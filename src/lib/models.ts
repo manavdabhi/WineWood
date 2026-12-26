@@ -33,13 +33,8 @@ export const LANGUAGES = [
 ]
 
 /** Why a model cannot do this job, or null when it can. */
-export function blocked(m: Model, s: Settings, photoMode?: PhotoMode): string | null {
-  if (m.id === 'z-image-turbo' && photoMode) return 'Cannot use photos'
-  if (m.id.startsWith('diffrhythm')) {
-    if (s.sound !== 'music' && !['English', 'Chinese'].includes(s.language)) return `Cannot sing in ${s.language}`
-    if (m.id === 'diffrhythm-2' && s.sound !== 'both') return 'Voice and music together only'
-    if (m.id === 'diffrhythm' && s.length > 285) return 'Songs up to 4 min 45 s'
-  }
+export function blocked(m: Model, _s: Settings, _photoMode?: PhotoMode): string | null {
+  if (!['hidream-o1', 'ace-step'].includes(m.id)) return 'Workflow unavailable'
   return null
 }
 
