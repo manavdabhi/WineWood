@@ -6,7 +6,7 @@ import { Glide } from '../components/Glide'
 import { useApp } from '../store'
 
 export function SettingsPage() {
-  const { theme, setTheme, set, llm, provider, catalog, localModel, pick, reload, scanning, spec, settings, setSettings } = useApp()
+  const { theme, setTheme, set, motion, llm, provider, catalog, localModel, pick, reload, scanning, spec, settings, setSettings } = useApp()
   const [models, setModels] = useState<string[]>([])
   const [error, setError] = useState('')
   useEffect(() => {
@@ -22,7 +22,8 @@ export function SettingsPage() {
     <div className="inner narrow">
       <div className="title"><div><h1>Settings</h1></div></div>
       <section className="card block"><h2>Appearance</h2>
-        <div className="line"><span>Theme</span><Glide className="seg" role="group" aria-label="Theme"><button className={theme === 'light' ? 'on' : ''} onClick={() => setTheme('light')}>Light</button><button className={theme === 'dark' ? 'on' : ''} onClick={() => setTheme('dark')}>Dark</button></Glide></div></section>
+        <div className="line"><span>Theme</span><Glide className="seg" role="group" aria-label="Theme"><button className={theme === 'light' ? 'on' : ''} onClick={() => setTheme('light')}>Light</button><button className={theme === 'dark' ? 'on' : ''} onClick={() => setTheme('dark')}>Dark</button></Glide></div>
+        <Switch label="Moving background" on={motion} onChange={v => set({ motion: v })} /></section>
       <section className="card block"><h2>Prompt refiner</h2>
         <div className="line"><span>Where it runs</span><Glide className="seg" role="group" aria-label="Where the prompt refiner runs"><button className={llm === 'local' ? 'on' : ''} onClick={() => set({ llm: 'local' })}>This computer</button><button className={llm === 'api' ? 'on' : ''} onClick={() => set({ llm: 'api' })}>FreeLLMAPI</button></Glide></div>
         {llm === 'local' ? <>

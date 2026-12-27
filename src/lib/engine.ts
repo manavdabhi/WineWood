@@ -1,5 +1,5 @@
 import type { Catalog } from './models'
-import type { Refined, Request } from './types'
+import type { Progress, Refined, Request } from './types'
 
 const api = 'http://127.0.0.1:8000/api'
 
@@ -16,6 +16,8 @@ async function call<T>(path: string, signal: AbortSignal, body?: object): Promis
 }
 
 export const localModels = (signal: AbortSignal) => call<Catalog>('/models/local', signal)
+
+export const jobProgress = (id: string, signal: AbortSignal) => call<Progress>('/progress/' + id, signal)
 
 export const listModels = (signal: AbortSignal) => call<{ models: string[] }>('/models', signal)
 
@@ -46,12 +48,12 @@ export const engine = {
     return call<Refined>('/refine', signal, { ...req, attempt, context })
   },
 
-  async generate({ attachments, ...req }: Request, refined: string, lyrics: string | undefined, seed: number, signal: AbortSignal) {
+  async generate({ attachments, ...req }: Request, refined: string, lyrics: string | undefined, seed: number, jobId: string, signal: AbortSignal) {
     const photos = req.kind === 'image' ? await Promise.all(attachments.filter(f => f.type === 'photo').map(f => {
       if (!f.file || f.file.size > 10000000) throw new Error('Choose photos up to 10 MB each.')
       return encode(f.file)
     })) : []
-    const result = await call<{ id: string; mediaUrl: string }>('/generate', signal, { ...req, refined, lyrics, seed, photos })
+    const result = await call<{ id: string; mediaUrl: string }>('/generate', signal, { ...req, refined, lyrics, seed, photos, jobId })
     return { id: result.id, mediaUrl: new URL(result.mediaUrl, api).href }
   },
 }

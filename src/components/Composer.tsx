@@ -33,6 +33,30 @@ function Attach() {
   )
 }
 
+const IDEAS: Record<Kind, string[]> = {
+  image: ['A beautiful sunset over the mountains', 'A cozy cafe on a rainy street', 'Biryani on a brass plate, top view', 'A fox in a snowy forest at dawn', 'Logo for a small flower shop'],
+  music: ['A birthday song for my sister', 'Soft piano for a rainy evening', 'A road trip song with big drums', 'Lofi beats for late study nights', 'A slow love song with guitar'],
+}
+/** Types example prompts into the empty box, one after another. */
+function useIdeas(box: React.RefObject<HTMLTextAreaElement | null>, kind: Kind, empty: boolean) {
+  useEffect(() => {
+    const show = (t: string) => { if (box.current) box.current.placeholder = `Enter your prompt...\ne.g.  ${t}` }
+    const list = IDEAS[kind]
+    show(list[0])
+    if (!empty || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    let idea = 0, n = list[0].length, back = false, t = 0
+    const tick = () => {
+      let wait = back ? 16 : 46
+      if (!back && n === list[idea].length) { back = true; wait = 2600 }
+      else if (back && n === 0) { back = false; idea = (idea + 1) % list.length; wait = 260 }
+      else { n += back ? -1 : 1; show(list[idea].slice(0, n)) }
+      t = window.setTimeout(tick, wait)
+    }
+    tick()
+    return () => clearTimeout(t)
+  }, [box, kind, empty])
+}
+
 export function Composer({ panel, onPanel }: { panel: boolean; onPanel: () => void }) {
   const app = useApp()
   const { kind, prompt, setPrompt, files, setFiles, photoMode, setMode, job, submit } = app
@@ -46,18 +70,19 @@ export function Composer({ panel, onPanel }: { panel: boolean; onPanel: () => vo
     const tall = el.scrollHeight
     el.style.height = was; void el.offsetHeight; el.style.transition = ''; el.style.height = `${tall}px`
   }, [prompt, kind])
+  useIdeas(box, kind, !prompt)
   const shown = files.filter(f => kind === 'image' || f.type === 'document')
   const drop = (f: Attachment) => { if (f.url) URL.revokeObjectURL(f.url); setFiles(files.filter(x => x !== f)) }
 
   return (
     <>
       <Attach />
-      <section className="card composer" aria-label="Prompt" onClick={e => { if (e.target === e.currentTarget) box.current?.focus() }}>
+      <section className={busy ? 'card composer busy-box' : 'card composer'} aria-label="Prompt" onClick={e => { if (e.target === e.currentTarget) box.current?.focus() }}>
+        <span className="halo" aria-hidden="true"><i /></span>
         <div className="write">
           <Sparkles className="spark" size={25} fill="currentColor" strokeWidth={1.2} />
           <textarea ref={box} id="prompt" value={prompt} aria-label="Your prompt" onChange={e => setPrompt(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !busy) { e.preventDefault(); submit() } }}
-            placeholder={`Enter your prompt...\ne.g.  ${kind === 'image' ? 'A beautiful sunset over the mountains' : 'A birthday song for my sister, she loves cricket'}`} />
+            onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !busy) { e.preventDefault(); submit() } }} />
         </div>
         {shown.length > 0 && (
           <div className="files">

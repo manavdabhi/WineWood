@@ -55,7 +55,7 @@ For a short instrumental test use this body instead.
 {"kind":"music","modelId":"ace-step","prompt":"Quiet piano","refined":"Gentle piano improvisation","settings":{"sound":"music","length":30},"seed":42}
 ```
 
-Open the returned mediaUrl under http://127.0.0.1:8000 and check the PNG or FLAC. Record the checkpoint, elapsed time, peak VRAM, and any ComfyUI error. GET /api/health checks the API process. GET /api/models queries the gateway.
+Open the returned mediaUrl under http://127.0.0.1:8000 and check the PNG or FLAC. Send an optional jobId of your own with /api/generate and poll GET /api/progress/{jobId} meanwhile. It returns stage (waiting, loading, reading, creating, finishing or cloud) with value and max for the current step count, read from the ComfyUI websocket. If that stream is unavailable the generation still runs and only the stage detail is missing. Record the checkpoint, elapsed time, peak VRAM, and any ComfyUI error. GET /api/health checks the API process. GET /api/models queries the gateway.
 
 To test in the browser run npm install then npm run dev in the repository root. Use Settings to choose cloud or local, review and edit the prompt, generate, then reopen the result in Recent. Test cancelling while ComfyUI is running. WineWood polls ComfyUI history during the open request and requests targeted cancellation on disconnect. Use a current ComfyUI with prompt-specific interrupt support.
 

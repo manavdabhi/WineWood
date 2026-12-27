@@ -31,7 +31,7 @@ export function ModelPicker() {
   return (
     <div className="picker" ref={ref}>
       <button className="pill" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)} title="Choose model">
-        <Box size={16} /><span style={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis' }}><em>Model</em>{modelName(model[kind])}</span><ChevronDown size={14} className="turn" />
+        <Box size={16} /><span><em>Model</em>{modelName(model[kind])}</span><ChevronDown size={14} className="turn" />
       </button>
       {shown && <div {...menu} className={menu.className + ' models-menu'} style={{ maxHeight: '55vh', overflowY: 'auto' }} role="dialog" aria-label="Choose model">
         <h3>{scanning ? 'Checking device…' : 'ComfyUI'}</h3>

@@ -2,18 +2,18 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { flushSync } from 'react-dom'
 import { AGENTS } from './lib/agents'
 import { hardware } from './lib/desktop'
-import { engine, localModels } from './lib/engine'
+import { engine, jobProgress, localModels } from './lib/engine'
 import { warning, details, type Catalog, type Model } from './lib/models'
 import { newSeed } from './lib/rng'
-import type { Attachment, Creation, Kind, PhotoMode, Refined, Request, Settings, Theme } from './lib/types'
+import type { Attachment, Creation, Kind, PhotoMode, Progress, Refined, Request, Settings, Theme } from './lib/types'
 
 export type Page = 'home' | 'library' | 'recent' | 'agents' | 'models' | 'settings' | 'about'
 
 export type Job =
   | { stage: 'refining'; req: Request }
   | { stage: 'check'; req: Request; refined: Refined; attempt: number }
-  | { stage: 'making'; req: Request; done: number; label: string }
-  | { stage: 'done'; creation: Creation }
+  | { stage: 'making'; req: Request; id: string; checked: boolean; progress: Progress }
+  | { stage: 'done'; creation: Creation; fresh?: boolean }
   | { stage: 'failed'; req: Request; message: string }
 
 interface Prefs {
@@ -25,6 +25,8 @@ interface Prefs {
   llm: 'local' | 'api'
   provider: string
   localModel: string
+  /** The slow movement in the background. */
+  motion: boolean
 }
 
 const DEFAULTS: Prefs = {
@@ -32,7 +34,7 @@ const DEFAULTS: Prefs = {
   agent: { image: 'travel', music: 'romantic' },
   model: { image: '', music: '' },
   settings: { resolution: '1024 × 1024', quality: 'High', sound: 'both', language: 'English', length: 180, rag: true, refine: true, enhance: false },
-  llm: 'api', provider: '', localModel: '',
+  llm: 'api', provider: '', localModel: '', motion: true,
 }
 
 function load<T>(key: string, fallback: T): T {
@@ -73,7 +75,7 @@ function useStore() {
     else document.startViewTransition(apply)
   }, [set])
 
-  useEffect(() => { save('ww.prefs', prefs); document.documentElement.dataset.ww = prefs.theme }, [prefs])
+  useEffect(() => { save('ww.prefs', prefs); document.documentElement.dataset.ww = prefs.theme; document.documentElement.toggleAttribute('data-still', !prefs.motion) }, [prefs])
   useEffect(() => save('ww.creations', creations), [creations])
   useEffect(() => save('ww.draft', prompt), [prompt])
   useEffect(() => {
@@ -102,6 +104,7 @@ function useStore() {
   const device = catalog.device
   const spec = [device.gpu ?? 'GPU unknown', device.vram ? device.vram.toFixed(1)+' GB VRAM' : 'VRAM unknown',
     device.ram ? device.ram.toFixed(1)+' GB RAM' : 'RAM unknown'].join(' · ')
+  const link: 'checking' | 'on' | 'partly' | 'off' = scanning ? 'checking' : catalog.errors[0]?.startsWith('Cannot reach WineWood') ? 'off' : catalog.errors.length ? 'partly' : 'on'
   const reload = () => refresh(n => n + 1)
   const accept = (m: Model) => {
     setApproved(a => [...a, m.kind + ':' + m.id])
@@ -134,18 +137,31 @@ function useStore() {
     if (!signal.aborted) setJob({ stage: 'failed', req, message: e instanceof Error ? e.message : String(e) })
   }
 
+  /** Asks how a job is going for as long as it is the one being made. */
+  const making = useRef('')
+  const follow = async (id: string, signal: AbortSignal) => {
+    while (making.current === id && !signal.aborted) {
+      const progress = await jobProgress(id, signal).catch(() => null)
+      if (progress) setJob(j => (j?.stage === 'making' && j.id === id ? { ...j, progress } : j))
+      await new Promise(done => setTimeout(done, 450))
+    }
+  }
+
   const make = async (req: Request, refined: string, lyrics?: string, seed = newSeed()) => {
     if (!ready(req.modelId, req.kind, !!req.photoMode)) return
     const signal = start()
     setPage('home')
+    const id = crypto.randomUUID()
     try {
-      setJob({ stage: 'making', req, done: 0, label: req.modelId.startsWith('cloud:') ? 'Waiting for FreeLLMAPI' : 'Waiting for ComfyUI' })
-      const output = await engine.generate(req, refined, lyrics, seed, signal)
+      setJob(j => ({ stage: 'making', req, id, checked: j?.stage === 'check', progress: { stage: 'waiting', value: 0, max: 0 } }))
+      making.current = id
+      void follow(id, signal)
+      const output = await engine.generate(req, refined, lyrics, seed, id, signal)
       if (signal.aborted) return
       const creation: Creation = { ...output, kind: req.kind, prompt: req.prompt, refined, lyrics, agentId: req.agentId, modelId: req.modelId, settings: req.settings, seed, at: Date.now(), saved: false }
       setCreations(c => [creation, ...c])
-      setJob({ stage: 'done', creation })
-    } catch (e) { failed(req, signal)(e) }
+      setJob({ stage: 'done', creation, fresh: true })
+    } catch (e) { failed(req, signal)(e) } finally { if (making.current === id) making.current = '' }
   }
   const refine = async (req: Request, attempt: number) => {
     if (req.llm === 'local' && !ready(req.provider ?? '', 'llm')) return
@@ -166,7 +182,7 @@ function useStore() {
 
   return {
     ...prefs, set, setTheme, setSettings, page, setPage, prompt, setPrompt, files, setFiles, setMode, photoMode, job, creations, notice, setNotice,
-    catalog, spec, scanning, reload, pending, setPending, accept, pick, cloudImage,
+    catalog, spec, link, scanning, reload, pending, setPending, accept, pick, cloudImage,
     pendingText: pending ? [warning(pending, device), details(pending), spec].join(' ') : '',
     submit, refine, make, cancel,
     pickAgent: (id: string) => {

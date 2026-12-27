@@ -31,6 +31,9 @@ export interface Request {
 /** What the LLM hands back. `added` marks what the agent contributed. */
 export interface Refined { parts: { text: string; added: boolean }[]; lyrics?: string }
 
+/** What the backend says a running job is doing. `max` is 0 when there is nothing to count. */
+export interface Progress { stage: string; value: number; max: number }
+
 export interface Creation {
   mediaUrl?: string
   id: string

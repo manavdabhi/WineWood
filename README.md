@@ -45,6 +45,8 @@ npm run tauri build
 | `src/lib/models.ts` | The models, their memory needs, and which jobs each one can do |
 | `src/store.tsx` | App state, history and the generate flow |
 | `src/components`, `src/pages` | The screens |
+| `src/components/Progress.tsx` | The progress bar on the right, fed by `GET /api/progress/{jobId}` |
+| `src/components/Backdrop.tsx` | The moving background. Settings can turn it off, and it stays still when the system asks for less motion |
 | `src/styles.css` | Light and dark themes. All colors are at the top |
 | `src-tauri` | The desktop shell, with the graphics card check |
 | `docs` | Project definition and workflow charts |
