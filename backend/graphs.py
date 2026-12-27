@@ -70,3 +70,20 @@ def music_graph(job):
         "7": node("VAEDecodeAudio", samples=["6", 0], vae=["1", 2]),
         "13": node("SaveAudio", audio=["7", 0], filename_prefix="WineWood"),
     }
+
+
+def sd_graph(job, checkpoint):
+    """Standard single-file SD 1.x / SDXL text-to-image workflow."""
+    width, height = map(int, job.settings.resolution.split(" × "))
+    return {
+        "1": node("CheckpointLoaderSimple", ckpt_name=checkpoint),
+        "2": node("CLIPTextEncode", clip=["1", 1], text=job.refined),
+        "3": node("CLIPTextEncode", clip=["1", 1], text=""),
+        "4": node("EmptyLatentImage", width=width, height=height, batch_size=1),
+        "5": node("KSampler", model=["1", 0], seed=job.seed,
+                  steps={"Draft": 12, "Standard": 24, "High": 36}[job.settings.quality],
+                  cfg=6., sampler_name="euler", scheduler="normal", positive=["2", 0],
+                  negative=["3", 0], latent_image=["4", 0], denoise=1.),
+        "13": node("SaveImage", images=["6", 0], filename_prefix="WineWood"),
+        "6": node("VAEDecode", samples=["5", 0], vae=["1", 2]),
+    }

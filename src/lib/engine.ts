@@ -1,3 +1,4 @@
+import type { Catalog } from './models'
 import type { Refined, Request } from './types'
 
 const api = 'http://127.0.0.1:8000/api'
@@ -13,6 +14,8 @@ async function call<T>(path: string, signal: AbortSignal, body?: object): Promis
   }
   return response.json()
 }
+
+export const localModels = (signal: AbortSignal) => call<Catalog>('/models/local', signal)
 
 export const listModels = (signal: AbortSignal) => call<{ models: string[] }>('/models', signal)
 

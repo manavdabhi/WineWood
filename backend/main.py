@@ -17,7 +17,8 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .graphs import image_graph, music_graph
+from . import catalog
+from .graphs import image_graph, music_graph, sd_graph
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
@@ -60,7 +61,7 @@ class Input(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     kind: Literal["image", "music"]
     prompt: str = Field(min_length=1, max_length=16000)
-    modelId: str
+    modelId: str = Field(min_length=1, max_length=1024)
     agentId: str = ""
     settings: Settings = Field(default_factory=Settings)
     photoMode: Literal["edit", "merge", "reference"] | None = None
@@ -81,8 +82,11 @@ class Generation(Input):
 
     @model_validator(mode="after")
     def validate_model(self):
-        if self.modelId != {"image": "hidream-o1", "music": "ace-step"}[self.kind]:
-            raise ValueError("Choose HiDream-O1 for images or ACE-Step for music")
+        if self.modelId.startswith("cloud:"):
+            if self.kind != "image":
+                raise ValueError("FreeLLMAPI image generation requires image mode")
+        elif not self.modelId.startswith(("comfy:", "workflow:")) and self.modelId != {"image":"hidream-o1","music":"ace-step"}[self.kind]:
+            raise ValueError("Choose an installed checkpoint")
         expected = {None: 0, "edit": 1, "merge": 2, "reference": 2}[self.photoMode]
         if len(self.photos) != expected or (self.photos and self.kind != "image"):
             raise ValueError("Photo count does not match the selected mode")
@@ -110,7 +114,7 @@ async def malformed(request, exc):
 @app.get("/api/health")
 async def health():
     return {"status": "ok", "gateway": "OpenAI-compatible",
-            "models": ["hidream-o1", "ace-step"]}
+            "catalog": "/api/models/local"}
 
 
 GATEWAY = os.getenv("FASTLLM_URL", os.getenv("FREELLMAPI_URL", "http://127.0.0.1:3001")).rstrip("/")
@@ -120,10 +124,15 @@ KEY = os.getenv("FASTLLM_KEY") or os.getenv("FREELLMAPI_API_KEY")
 AUTH = {"Authorization": f"Bearer {KEY}"} if KEY else {}
 
 
+@app.get("/api/models/local")
+async def local_models():
+    return await catalog.discover(LOCAL, COMFY)
+
+
 @app.get("/api/models")
 async def models():
     async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
-        data = (await client.get(GATEWAY+"/models", headers=AUTH)).raise_for_status().json()
+        data = (await client.get(GATEWAY+"/models", params={"available":"true"}, headers=AUTH)).raise_for_status().json()
         ids = list(dict.fromkeys(row["id"] for row in data.get("data", []) if row.get("id")))
         if not ids:
             raise HTTPException(503, "No available gateway models")
@@ -146,8 +155,11 @@ async def release_comfy(client):
 gpu_ready = True
 
 
-async def local_chat(client, messages):
+async def local_chat(client, messages, selected):
     global gpu_ready
+    model = selected or MODEL
+    if selected and selected not in {m["id"] for m in await catalog.ollama(client, LOCAL)}:
+        raise HTTPException(422, "Ollama model unavailable. Refresh Models.")
     async with gpu:
         try:
             await release_comfy(client)
@@ -156,14 +168,14 @@ async def local_chat(client, messages):
         try:
             gpu_ready = False
             response = await post(client, LOCAL+"/api/chat", json={
-                "model": MODEL, "messages": messages, "stream": False, "format": "json",
+                "model": model, "messages": messages, "stream": False, "format": "json",
                 "think": False, "keep_alive": 0})
             return response.json()["message"]["content"]
         finally:
-            await post(client, LOCAL+"/api/generate", json={"model": MODEL, "keep_alive": 0, "stream": False})
+            await post(client, LOCAL+"/api/generate", json={"model": model, "keep_alive": 0, "stream": False})
             for _ in range(60):
                 models = (await client.get(LOCAL+"/api/ps")).raise_for_status().json()["models"]
-                if not any(m.get("name") in (MODEL, MODEL+":latest") for m in models):
+                if not any(m.get("name") in (model, model+":latest") for m in models):
                     gpu_ready = True
                     break
                 await asyncio.sleep(.5)
@@ -188,7 +200,7 @@ async def refine(req: Refinement):
     async with httpx.AsyncClient(timeout=300, trust_env=False) as client:
         try:
             if req.llm == "local":
-                raw = await local_chat(client, messages)
+                raw = await local_chat(client, messages, req.provider)
             else:
                 choices = (await models())["models"]
                 model = req.provider or choices[0]
@@ -221,13 +233,33 @@ def photo_bytes(encoded):
 
 
 async def render(client, req, request):
+    output = "13"
+    checkpoint = req.modelId.removeprefix("comfy:")
+    workflow = "hidream" if req.kind == "image" else "ace"
+    if req.modelId.startswith("comfy:"):
+        if checkpoint not in await catalog.checkpoints(client, COMFY):
+            raise HTTPException(422, "Checkpoint unavailable. Refresh Models.")
+        workflow, kind, _ = catalog.profile(checkpoint)
+        if kind != req.kind or workflow == "unsupported" or (req.photos and workflow != "hidream"):
+            raise HTTPException(422, "Checkpoint requires a different workflow.")
     photos = []
     for encoded in req.photos:
         data = await run_in_threadpool(photo_bytes, encoded)
         uploaded = await post(client, COMFY+"/upload/image", files={"image": (uuid4().hex+".png", data, "image/png")})
         photos.append(uploaded.json()["name"])
     image = req.kind == "image"
-    graph = image_graph(req, photos) if image else music_graph(req)
+    if req.modelId.startswith("workflow:"):
+        template = next((t for t in catalog.templates() if t[0] == req.modelId and t[1] == req.kind), None)
+        if not template or req.photos:
+            raise HTTPException(422, "Workflow missing or incompatible with this request")
+        _, _, graph, output = template
+        graph = catalog.bind(graph, req)
+    elif workflow == "sd":
+        graph = sd_graph(req, checkpoint)
+    else:
+        graph = image_graph(req, photos) if image else music_graph(req)
+        if req.modelId.startswith("comfy:"):
+            graph["1"]["inputs"]["ckpt_name"] = checkpoint
     if await request.is_disconnected():
         raise HTTPException(499, "Cancelled")
     submission = await client.post(COMFY+"/prompt", json={"prompt": graph})
@@ -250,11 +282,15 @@ async def render(client, req, request):
     record = history[pid]
     if record.get("status", {}).get("status_str") == "error":
         raise HTTPException(502, "ComfyUI generation failed. Check its log and GPU memory.")
-    item = record["outputs"]["13"]["images" if image else "audio"][0]
+    item = record["outputs"][output]["images" if image else "audio"][0]
     params = {k: item[k] for k in ("filename", "subfolder", "type")}
     data = (await client.get(COMFY+"/view", params=params)).raise_for_status().content
     if not data.startswith(b"\x89PNG\r\n\x1a\n" if image else b"fLaC"):
         raise HTTPException(502, "Unexpected ComfyUI file format")
+    return await save_output(data, image, req)
+
+
+async def save_output(data, image, req):
     OUT.mkdir(exist_ok=True)
     uid = uuid4()
     path = OUT / (str(uid) + (".png" if image else ".flac"))
@@ -262,8 +298,29 @@ async def render(client, req, request):
     return {"id": str(uid), "mediaUrl": f"/api/media/{uid}", "seed": req.seed}
 
 
+async def cloud_image(req):
+    body = {"prompt": req.refined, "size": req.settings.resolution.replace(" × ", "x"),
+            "response_format": "b64_json", "n": 1}
+    model = req.modelId.removeprefix("cloud:")
+    if model:
+        body["model"] = model
+    if req.photos:
+        body["image"] = [base64.b64encode(await run_in_threadpool(photo_bytes, p)).decode()
+                         for p in req.photos]
+        body["prompt"] = f"Photo mode: {req.photoMode}. {req.refined}"
+    async with httpx.AsyncClient(timeout=300, trust_env=False) as client:
+        response = await post(client, GATEWAY+"/images/generations", headers=AUTH, json=body)
+        try:
+            data = await run_in_threadpool(photo_bytes, response.json()["data"][0]["b64_json"])
+        except (KeyError, IndexError, TypeError, HTTPException) as exc:
+            raise HTTPException(502, "FreeLLMAPI returned no usable image") from exc
+        return await save_output(data, True, req)
+
+
 @app.post("/api/generate")
 async def generate(req: Generation, request: Request):
+    if req.modelId.startswith("cloud:"):
+        return await cloud_image(req)
     async with gpu, httpx.AsyncClient(timeout=120, trust_env=False) as client:
         try:
             if not gpu_ready:

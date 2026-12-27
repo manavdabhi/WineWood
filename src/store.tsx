@@ -2,8 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { flushSync } from 'react-dom'
 import { AGENTS } from './lib/agents'
 import { hardware } from './lib/desktop'
-import { engine } from './lib/engine'
-import { MODELS, blocked, fit, modelById } from './lib/models'
+import { engine, localModels } from './lib/engine'
+import { warning, details, type Catalog, type Model } from './lib/models'
 import { newSeed } from './lib/rng'
 import type { Attachment, Creation, Kind, PhotoMode, Refined, Request, Settings, Theme } from './lib/types'
 
@@ -24,16 +24,15 @@ interface Prefs {
   settings: Settings
   llm: 'local' | 'api'
   provider: string
-  vram: number | null
-  oneAtATime: boolean
+  localModel: string
 }
 
 const DEFAULTS: Prefs = {
   theme: 'light', kind: 'image',
   agent: { image: 'travel', music: 'romantic' },
-  model: { image: 'hidream-o1', music: 'ace-step' },
+  model: { image: '', music: '' },
   settings: { resolution: '1024 × 1024', quality: 'High', sound: 'both', language: 'English', length: 180, rag: true, refine: true, enhance: false },
-  llm: 'api', provider: '', vram: null, oneAtATime: true,
+  llm: 'api', provider: '', localModel: '',
 }
 
 function load<T>(key: string, fallback: T): T {
@@ -56,7 +55,11 @@ function useStore() {
   const [job, setJob] = useState<Job | null>(null)
   const [creations, setCreations] = useState<Creation[]>(() => load<Creation[]>('ww.creations', []))
   const [notice, setNotice] = useState('')
-  const [gpu, setGpu] = useState<string | null>(null)
+  const [catalog, setCatalog] = useState<Catalog>({ models: [], errors: [], device: { ram: null, gpu: null, vram: null } })
+  const [revision, refresh] = useState(0)
+  const [scanning, setScanning] = useState(true)
+  const [pending, setPending] = useState<Model | null>(null)
+  const [approved, setApproved] = useState<string[]>([])
   const abort = useRef<AbortController | null>(null)
 
   const set = useCallback((p: Partial<Prefs>) => setPrefs(o => ({ ...o, ...p })), [])
@@ -74,8 +77,18 @@ function useStore() {
   useEffect(() => save('ww.creations', creations), [creations])
   useEffect(() => save('ww.draft', prompt), [prompt])
   useEffect(() => {
-    hardware().then(h => { if (h?.vram_gb) { setGpu(h.gpu); setPrefs(o => ({ ...o, vram: h.vram_gb })) } }).catch(() => {})
-  }, [])
+    const c = new AbortController()
+    setScanning(true)
+    Promise.all([localModels(c.signal), hardware().catch(() => null)]).then(([data, h]) => {
+      if (c.signal.aborted) return
+      if (h && !data.device.vram) data.device = { gpu: h.gpu, ram: h.ram_gb, vram: h.vram_gb }
+      setCatalog(data)
+      setApproved([])
+    }).catch(e => {
+      if (!c.signal.aborted) setCatalog(old => ({ ...old, models: [], errors: [e.message] }))
+    }).finally(() => { if (!c.signal.aborted) setScanning(false) })
+    return () => c.abort()
+  }, [revision])
   useEffect(() => {
     if (!notice) return
     const t = setTimeout(() => setNotice(''), 5000)
@@ -86,17 +99,34 @@ function useStore() {
   const photos = kind === 'image' ? files.filter(f => f.type === 'photo') : []
   const photoMode: PhotoMode | undefined = photos.length === 0 ? undefined : photos.length === 1 ? 'edit' : mode === 'edit' ? 'merge' : mode
 
-  const why = useCallback((id: string) => blocked(modelById(id), settings, photoMode), [settings, photoMode])
-
-  // Never leave a model selected that cannot do the job: move to the first one that can, and say so.
-  useEffect(() => {
-    const reason = why(prefs.model[kind])
-    if (!reason) return
-    const next = MODELS.find(m => m.kind === kind && !why(m.id))
-    if (!next) return
-    setNotice(`Switched to ${next.name}. ${modelById(prefs.model[kind]).name}: ${reason.charAt(0).toLowerCase() + reason.slice(1)}.`)
-    setPrefs(o => ({ ...o, model: { ...o.model, [kind]: next.id } }))
-  }, [kind, prefs.model, why])
+  const device = catalog.device
+  const spec = [device.gpu ?? 'GPU unknown', device.vram ? device.vram.toFixed(1)+' GB VRAM' : 'VRAM unknown',
+    device.ram ? device.ram.toFixed(1)+' GB RAM' : 'RAM unknown'].join(' · ')
+  const reload = () => refresh(n => n + 1)
+  const accept = (m: Model) => {
+    setApproved(a => [...a, m.kind + ':' + m.id])
+    if (m.kind === 'llm') set({ llm: 'local', localModel: m.id })
+    else setPrefs(o => ({ ...o, model: { ...o.model, [m.kind]: m.id } }))
+    setPending(null)
+  }
+  const pick = (m: Model) => {
+    if (scanning || m.workflow === 'unsupported') return
+    if (warning(m, device)) setPending(m)
+    else accept(m)
+  }
+  const cloudImage = (id: string) => setPrefs(o => ({ ...o, model: { ...o.model, image: 'cloud:' + id.trim() } }))
+  const ready = (id: string, k: Model['kind'], photos = false) => {
+    if (k === 'image' && id.startsWith('cloud:')) return true
+    if (scanning) { setNotice('Checking local hardware and models. Please wait.'); return false }
+    const m = catalog.models.find(x => x.kind === k && x.id === id)
+    if (!m || m.workflow === 'unsupported' || (photos && !m.photos)) {
+      setNotice(photos ? 'Choose a photo-compatible image model.' : 'Choose an available ' + (k === 'llm' ? 'Ollama' : k) + ' model.')
+      setPage(k === 'llm' ? 'settings' : 'models')
+      return false
+    }
+    if (!approved.includes(k + ':' + id) && warning(m, device)) { setPending(m); return false }
+    return true
+  }
 
   const start = () => { abort.current?.abort(); const c = new AbortController(); abort.current = c; return c.signal }
   const cancel = useCallback(() => { abort.current?.abort(); setJob(null) }, [])
@@ -105,10 +135,11 @@ function useStore() {
   }
 
   const make = async (req: Request, refined: string, lyrics?: string, seed = newSeed()) => {
+    if (!ready(req.modelId, req.kind, !!req.photoMode)) return
     const signal = start()
     setPage('home')
     try {
-      setJob({ stage: 'making', req, done: 0, label: 'Waiting for ComfyUI' })
+      setJob({ stage: 'making', req, done: 0, label: req.modelId.startsWith('cloud:') ? 'Waiting for FreeLLMAPI' : 'Waiting for ComfyUI' })
       const output = await engine.generate(req, refined, lyrics, seed, signal)
       if (signal.aborted) return
       const creation: Creation = { ...output, kind: req.kind, prompt: req.prompt, refined, lyrics, agentId: req.agentId, modelId: req.modelId, settings: req.settings, seed, at: Date.now(), saved: false }
@@ -117,6 +148,7 @@ function useStore() {
     } catch (e) { failed(req, signal)(e) }
   }
   const refine = async (req: Request, attempt: number) => {
+    if (req.llm === 'local' && !ready(req.provider ?? '', 'llm')) return
     const signal = start()
     setJob({ stage: 'refining', req })
     try {
@@ -126,20 +158,21 @@ function useStore() {
   }
   const submit = () => {
     if (!prompt.trim()) return
-    const req: Request = { kind, prompt, llm: prefs.llm, provider: prefs.provider, agentId: prefs.agent[kind], modelId: prefs.model[kind], settings, photoMode, attachments: files }
+    if (!ready(prefs.model[kind], kind, !!photoMode)) return
+    const req: Request = { kind, prompt, llm: prefs.llm, provider: prefs.llm === 'local' ? prefs.localModel : prefs.provider, agentId: prefs.agent[kind], modelId: prefs.model[kind], settings, photoMode, attachments: files }
     if (settings.refine) void refine(req, 0)
     else void make(req, prompt.trim(), kind === 'music' && settings.sound !== 'music' ? prompt.trim() : undefined)
   }
 
   return {
-    ...prefs, set, setTheme, setSettings, page, setPage, prompt, setPrompt, files, setFiles, setMode, photoMode, job, creations, notice, setNotice, gpu,
-    why, submit, refine, make, cancel,
-    fitOf: (id: string) => fit(modelById(id), prefs.vram),
+    ...prefs, set, setTheme, setSettings, page, setPage, prompt, setPrompt, files, setFiles, setMode, photoMode, job, creations, notice, setNotice,
+    catalog, spec, scanning, reload, pending, setPending, accept, pick, cloudImage,
+    pendingText: pending ? [warning(pending, device), details(pending), spec].join(' ') : '',
+    submit, refine, make, cancel,
     pickAgent: (id: string) => {
       const a = AGENTS.find(x => x.id === id)!
       setPrefs(o => ({ ...o, kind: a.kind, agent: { ...o.agent, [a.kind]: id } }))
     },
-    pickModel: (k: Kind, id: string) => setPrefs(o => ({ ...o, kind: k, model: { ...o.model, [k]: id } })),
     again: (c: Creation, seed?: number) => make({ kind: c.kind, prompt: c.prompt, agentId: c.agentId, modelId: c.modelId, settings: c.settings, attachments: [] }, c.refined, c.lyrics, seed),
     /** Puts an earlier creation back into the prompt box to change it. */
     reuse: (c: Creation) => {

@@ -1,6 +1,6 @@
 import { Bookmark, Check, Pencil, Play, RefreshCw, RotateCcw, Sparkles, X } from 'lucide-react'
 import { useState } from 'react'
-import { modelById } from '../lib/models'
+import { modelName } from '../lib/models'
 import type { Creation } from '../lib/types'
 import { useApp, useCreation, type Job } from '../store'
 import { Art } from './Art'
@@ -50,7 +50,7 @@ function Result({ creation }: { creation: Creation }) {
           {c.lyrics && <p className="lyrics">{c.lyrics}</p>}
           <p>{c.refined}</p>
         </div>
-        <p className="meta">{modelById(c.modelId).name}, {c.kind === 'image' ? c.settings.resolution : { both: 'voice and music', music: 'music only', voice: 'voice only' }[c.settings.sound]}{!c.mediaUrl && <i>Sample result</i>}</p>
+        <p className="meta">{modelName(c.modelId)}, {c.kind === 'image' ? c.settings.resolution : { both: 'voice and music', music: 'music only', voice: 'voice only' }[c.settings.sound]}{!c.mediaUrl && <i>Sample result</i>}</p>
         <footer>
           <button className="pill" aria-pressed={c.saved} onClick={() => app.toggleSaved(c.id)}><Bookmark size={15} fill={c.saved ? 'currentColor' : 'none'} />{c.saved ? 'In library' : 'Save to library'}</button>
           <button className="pill" onClick={() => app.reuse(c)}><Pencil size={15} />Change</button>

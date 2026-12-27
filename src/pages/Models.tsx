@@ -1,34 +1,37 @@
-import { ChevronDown } from 'lucide-react'
-import { FIT_LABEL, MODELS } from '../lib/models'
+import { useState } from 'react'
+import { details, warning } from '../lib/models'
 import { useApp } from '../store'
 
-const SIZES = [4, 6, 8, 12, 16, 24, 32]
-const GROUPS = [['image', 'Image models'], ['music', 'Music models'], ['llm', 'Prompt refiner']] as const
+const groups = [['llm', 'Ollama · Prompt refinement'], ['image', 'ComfyUI · Images'], ['music', 'ComfyUI · Music']] as const
 
 export function Models() {
-  const { vram, set, gpu, fitOf, model, pickModel, why, setPage } = useApp()
-  const known = vram == null ? '' : String(SIZES.find(s => Math.abs(s - vram) < 0.6) ?? 'found')
-  return (
-    <div className="inner">
-      <div className="title"><div><h1>Models</h1><p>{gpu ? `Found ${gpu} with ${vram!.toFixed(0)} GB.` : 'Tell WineWood your graphics memory to see what fits.'}</p></div>
-        <div className="field"><label htmlFor="vram">Graphics memory</label><span className="select"><select id="vram" value={known} onChange={e => set({ vram: e.target.value ? Number(e.target.value) : null })}>
-          <option value="">Not sure</option>{known === 'found' && <option value="found">{vram!.toFixed(1)} GB</option>}{SIZES.map(s => <option key={s} value={s}>{s} GB</option>)}</select><ChevronDown size={14} /></span></div></div>
-      {GROUPS.map(([k, name]) => (
-        <section key={k} className="mgroup"><h2>{name}</h2><ul className="grid models">
-          {MODELS.filter(m => m.kind === k).map(m => {
-            const f = fitOf(m.id), on = m.kind !== 'llm' && model[m.kind] === m.id, no = m.kind === 'llm' ? null : why(m.id)
-            return (
-              <li key={m.id} className={on ? 'card model on' : 'card model'}>
-                <div className="top"><b>{m.name}</b>{f !== 'unknown' && <i className={`fit ${f}`}>{FIT_LABEL[f]}</i>}</div>
-                <small>{m.maker}, {m.license}</small><p>{m.blurb}</p>
-                <div className="facts">{m.facts.map(x => <span key={x}>{x}</span>)}</div>
-                <div className="end"><small>{m.good ? m.min === m.good ? `${m.min} GB at least` : `${m.min} GB at least, ${m.good} GB recommended` : 'Memory needs not published'}</small>
-                  {m.kind !== 'llm' && <button className="pill" disabled={on || !!no} title={no ?? undefined} onClick={() => { pickModel(m.kind as 'image' | 'music', m.id); setPage('home') }}>{on ? 'Selected' : 'Use'}</button>}</div>
-              </li>
-            )
-          })}
-        </ul></section>
-      ))}
-    </div>
-  )
+  const { catalog, scanning, spec, reload, model, pick, cloudImage, llm, localModel, setPage } = useApp()
+  const [imageId, setImageId] = useState(model.image.startsWith('cloud:') ? model.image.slice(6) : '')
+  return <div className="inner">
+    <div className="title"><div><h1>Models</h1><p>{scanning ? 'Checking hardware and installed models…' : spec}</p></div>
+      <button className="pill" onClick={reload} disabled={scanning}>Refresh</button></div>
+    {catalog.errors.map(e => <p role="status" key={e}>{e}</p>)}
+    <section className="card block">
+      <h2>FreeLLMAPI · Cloud</h2>
+      <div className="line"><span>Prompt refinement</span><button className="pill" onClick={() => setPage('settings')}>Choose in Settings</button></div>
+      <div className="line"><label htmlFor="imageId">Image model ID</label>
+        <input id="imageId" value={imageId} placeholder="Auto" onChange={e => setImageId(e.target.value)} />
+        <button className="pill" onClick={() => cloudImage(imageId)}>{model.image === 'cloud:' + imageId.trim() ? 'Selected' : 'Use cloud'}</button></div>
+      <p>Use an ID from the gateway’s Image tab or leave blank for automatic routing. The approved prompt and attached photos go to the cloud.</p>
+    </section>
+    {groups.map(([k, title]) => {
+      const rows = catalog.models.filter(m => m.kind === k)
+      return <section key={k} className="mgroup"><h2>{title}</h2>
+        {!rows.length && !scanning && <p>No models found. Start the service and refresh.</p>}
+        <ul className="grid models">{rows.map(m => {
+          const selected = k === 'llm' ? llm === 'local' && localModel === m.id : model[k] === m.id
+          const caution = warning(m, catalog.device)
+          return <li key={m.id} className={selected ? 'card model on' : 'card model'}>
+            <b style={{ overflowWrap: 'anywhere' }}>{m.name}</b><p>{details(m)}</p>
+            <div className="end"><small>{caution ? 'Check requirements' : 'Estimated fit'}</small>
+              <button className="pill" disabled={scanning || m.workflow === 'unsupported'} onClick={() => pick(m)}>{selected ? 'Selected' : 'Use'}</button>
+            </div></li>
+        })}</ul></section>
+    })}
+  </div>
 }

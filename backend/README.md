@@ -13,7 +13,17 @@ The launcher creates a virtual environment, installs dependencies and runs FastA
 .\backend\.venv\Scripts\python.exe -m backend.check
 ```
 
-The first command simulates providers. The second checks actual services, nodes and filenames without loading weights. Only the services for your chosen path need to be available. Restart the backend after changing backend/.env. Copy backend/.env.example to backend/.env if needed. Keep credentials private.
+The first command simulates providers. The second lists detected hardware, local models, installed workflows and gateway availability without loading weights. Only the services for your chosen path need to be available. Restart the backend after changing backend/.env. Copy backend/.env.example to backend/.env if needed. Keep credentials private.
+
+## Choose models in WineWood
+
+Open **Models → Refresh** after installing or deleting weights. Choose an Ollama refiner or select FreeLLMAPI in Settings. Choose an image or music model separately. Cloud images can use automatic routing or a model ID from the gateway Image tab. The approved prompt and any attached photos are sent to FreeLLMAPI for cloud images. Cloud seeds and sizes depend on provider support. Music requires ComfyUI.
+
+GET /api/models/local lists installed Ollama tags and ComfyUI checkpoint names, local workflows, device memory and per-service errors. Pass the exact returned ID as provider for local refinement or modelId for generation. GET /api/models lists available gateway models. For cloud images use modelId "cloud:" for automatic routing or "cloud:MODEL_ID".
+
+The warning uses total RAM and GPU memory, not live free VRAM. Ollama memory is estimated at 1.25 times the model file size plus 1 GiB, rounded up. WineWood budgets another 3 GiB of system memory. HiDream and ACE use approximate 20 and 8 GiB VRAM targets. Unknown requirements trigger confirmation. Estimates are advisory, especially with CPU offload.
+
+Checkpoint routing uses filenames. Ordinary unknown checkpoints are offered with a standard SD/SDXL text-to-image graph. Check compatibility before use. HiDream-O1 base and ACE-Step 1.5 AIO use dedicated graphs. For split weights, another architecture or a custom recipe, export a working ComfyUI **API format** graph to backend/workflows/YourModel.json and refresh. Use a trusted local graph with one SaveImage (PNG) or SaveAudio (FLAC) output. Replace the positive text input value with the exact JSON string "$prompt". Optional input placeholders are "$seed", "$width", "$height", "$lyrics" and "$duration". Leave loader filenames in the graph. Custom graphs do not accept attached photos. The browser cannot supply arbitrary graphs.
 
 ## Choose a test path
 
@@ -21,9 +31,9 @@ The first command simulates providers. The second checks actual services, nodes 
 
 The graphs are built in Python. No JSON import is needed. Compare with the upstream [HiDream workflow](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/image_hidream_o1.json) and [ACE-Step workflow](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/audio_ace_step_1_5_checkpoint.json).
 
-**Local refinement** uses Ollama at http://127.0.0.1:11434. Set OLLAMA_MODEL to an installed chat model with JSON output support. The default is qwen3.5:9b. Keep one backend worker. WineWood checks the ComfyUI queue, requests model eviction, runs Ollama, requests unload and checks /api/ps before allowing generation. ComfyUI cleanup is asynchronous. Its /free response does not certify actual VRAM reclamation. Watch GPU memory during the first real test. Use a dedicated instance because /free affects cached models across that instance.
+**Local refinement** uses Ollama at http://127.0.0.1:11434. Set OLLAMA_MODEL to an installed chat model with JSON output support. The UI passes the selected tag. OLLAMA_MODEL is only a fallback for legacy API calls without a provider. Keep one backend worker. WineWood checks the ComfyUI queue, requests model eviction, runs Ollama, requests unload and checks /api/ps before allowing generation. ComfyUI cleanup is asynchronous. Its /free response does not certify actual VRAM reclamation. Watch GPU memory during the first real test. Use a dedicated instance because /free affects cached models across that instance.
 
-**Cloud refinement** uses an OpenAI-compatible gateway. FASTLLM_URL overrides FREELLMAPI_URL and defaults to http://127.0.0.1:3001. Use the root or /v1 URL. FASTLLM_KEY overrides FREELLMAPI_API_KEY. Settings lists all IDs returned by /v1/models. Auto chooses the first ID. Choose a chat model able to return JSON. The gateway receives the brief, settings and enabled text excerpts. Photos go only to ComfyUI.
+**Cloud refinement** uses an OpenAI-compatible gateway. FASTLLM_URL overrides FREELLMAPI_URL and defaults to http://127.0.0.1:3001. Use the root or /v1 URL. FASTLLM_KEY overrides FREELLMAPI_API_KEY. Settings lists IDs returned by /v1/models?available=true. Auto chooses the first ID. Choose a chat model able to return JSON. The gateway receives the brief, settings and enabled text excerpts. Refinement does not send photos.
 
 ## Manual acceptance test
 

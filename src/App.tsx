@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { Backdrop } from './components/Backdrop'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
@@ -15,7 +15,12 @@ import { useApp, type Page } from './store'
 const ORDER: Page[] = ['home', 'library', 'recent', 'agents', 'models', 'settings', 'about']
 
 export function App() {
-  const { page, notice, setNotice } = useApp()
+  const { page, notice, setNotice, pending, setPending, pendingText, accept } = useApp()
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    if (pending) dialog.current?.showModal()
+    else dialog.current?.close()
+  }, [pending])
   // In a browser the app sits in a frame like a desktop window; in the desktop app it fills the real one.
   const [full, setFull] = useState(desktop)
   // Pages arrive from the direction the sidebar highlight is travelling.
@@ -40,6 +45,13 @@ export function App() {
             {page === 'about' && <About />}
           </main>
         </div>
+        <dialog ref={dialog} className="card" style={{ margin: 'auto', maxWidth: 440, padding: 24, color: 'inherit' }}
+          onCancel={() => setPending(null)} aria-label="Check model requirements">
+          {pending && <><h2 style={{ overflowWrap: 'anywhere' }}>{pending.name}</h2>
+            <p style={{ margin: '16px 0' }}>{pendingText}</p>
+            <button className="pill" onClick={() => setPending(null)}>Cancel</button>{' '}
+            <button className="primary" onClick={() => accept(pending)}>Use anyway</button></>}
+        </dialog>
         {toast.shown && <button className={toast.leaving ? 'toast leaving' : 'toast'} role="status" onClick={() => setNotice('')}>{words.current}</button>}
       </div>
     </div>

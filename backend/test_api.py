@@ -1,4 +1,8 @@
+import base64
+import io
 import json
+
+from PIL import Image
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,6 +32,20 @@ class Pipeline(unittest.TestCase):
     def handler(self, request):
         path = request.url.path
         self.calls.append(path)
+        if path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name":"small:2b", "size": 2**31}]})
+        if path == "/object_info/CheckpointLoaderSimple":
+            choices = ["custom.safetensors", "ace_step_1_5_turbo_aio.safetensors"]
+            return httpx.Response(200, json={"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [choices]}}}})
+        if path == "/system_stats":
+            return httpx.Response(200, json={"devices":[{"type":"cuda","vram_total":6*2**30}]})
+        if path == "/v1/images/generations":
+            self.assertEqual(json.loads(request.content)["model"], "art")
+            buf = io.BytesIO()
+            Image.new("RGB", (2,2)).save(buf, "PNG")
+            return httpx.Response(200, json={"data":[{"b64_json":base64.b64encode(buf.getvalue()).decode()}]})
+        if path in ("/api/chat", "/api/generate"):
+            self.assertEqual(json.loads(request.content)["model"], getattr(self, "selected", main.MODEL))
         if path == "/v1/models":
             return httpx.Response(200, json={"data": [{"id": "a"}, {"id": "b"}]})
         if path == "/v1/chat/completions":
@@ -83,3 +101,41 @@ class Pipeline(unittest.TestCase):
         r = self.client.post("/api/generate", json=dict(self.req, photoMode="merge", refined="a", seed=2))
         self.assertEqual(r.status_code, 422)
         self.assertEqual(self.calls, [])
+
+    def test_discovery_and_model_selection(self):
+        with patch.object(main.catalog, "device", return_value={"ram": 16}):
+            data = self.client.get("/api/models/local").json()
+        self.assertEqual(data["device"]["vram"], 6)
+        self.assertEqual([m["kind"] for m in data["models"]], ["llm","image","music"])
+        self.selected = data["models"][0]["id"]
+        r = self.client.post("/api/refine", json=dict(self.req, llm="local", provider=self.selected))
+        self.assertEqual(r.status_code, 200)
+        r = self.client.post("/api/generate", json=dict(self.req, modelId=data["models"][1]["id"], refined="city", seed=8))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.graph["1"]["inputs"]["ckpt_name"], "custom.safetensors")
+        self.assertEqual(self.graph["4"]["class_type"], "EmptyLatentImage")
+
+    def test_stale_models(self):
+        r = self.client.post("/api/refine", json=dict(self.req, llm="local", provider="removed"))
+        self.assertEqual(r.status_code, 422)
+        r = self.client.post("/api/generate", json=dict(self.req, modelId="comfy:removed", refined="city", seed=8))
+        self.assertEqual(r.status_code, 422)
+        self.assertNotIn("/prompt", self.calls)
+
+    def test_cloud_without_local_services(self):
+        r = self.client.post("/api/generate", json=dict(self.req, modelId="cloud:art", refined="city", seed=8))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.calls, ["/v1/images/generations"])
+        self.assertEqual(self.client.get(r.json()["mediaUrl"]).headers["content-type"], "image/png")
+
+    def test_installed_workflow(self):
+        folder = Path(self.temp.name)
+        with patch.object(main.catalog, "WORKFLOWS", folder):
+            graph = {"22":{"class_type":"CLIPTextEncode","inputs":{"text":"$prompt"}},
+                     "13":{"class_type":"SaveImage","inputs":{}}}
+            (folder/"custom.json").write_text(json.dumps(graph))
+            r = self.client.post("/api/generate", json=dict(self.req, modelId="workflow:custom", refined="edited", seed=8))
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(self.graph["22"]["inputs"]["text"], "edited")
+            r = self.client.post("/api/generate", json=dict(self.req, modelId="workflow:../other", refined="edited", seed=8))
+            self.assertEqual(r.status_code, 422)

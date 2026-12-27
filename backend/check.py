@@ -1,35 +1,26 @@
-"""Read-only service checks for the machine running WineWood."""
+"""Read-only checks for model discovery on the current machine."""
+import asyncio
+
 import httpx
+from fastapi import HTTPException
 
-from .main import AUTH, COMFY, GATEWAY, LOCAL, MODEL, Generation, image_graph, music_graph
+from .main import local_models, models
 
 
-def inspect():
-    with httpx.Client(timeout=20, trust_env=False) as client:
-        for name, url, headers in [
-            ("Gateway", GATEWAY + "/models", AUTH),
-            ("Ollama", LOCAL + "/api/tags", {}),
-            ("ComfyUI", COMFY + "/object_info", {}),
-        ]:
-            try:
-                data = client.get(url, headers=headers).raise_for_status().json()
-                if name == "Gateway":
-                    print(name, len(data["data"]), "models advertised")
-                elif name == "Ollama":
-                    installed = [item["name"] for item in data["models"]]
-                    print(name, MODEL, "installed" if MODEL in installed or MODEL+":latest" in installed else "missing")
-                else:
-                    checkpoints = data["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0]
-                    for kind, model in [("image", "hidream-o1"), ("music", "ace-step")]:
-                        req = Generation(kind=kind, modelId=model, prompt="test", refined="test", seed=1)
-                        graph = image_graph(req, []) if kind == "image" else music_graph(req)
-                        missing = {node["class_type"] for node in graph.values()} - data.keys()
-                        ckpt = graph["1"]["inputs"]["ckpt_name"]
-                        print(model, ckpt, "installed" if ckpt in checkpoints else "missing",
-                              "missing nodes:", sorted(missing))
-            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-                print(name, "check failed:", type(exc).__name__)
+async def inspect():
+    data = await local_models()
+    print("Hardware", data["device"])
+    for message in data["errors"]:
+        print(message)
+    for item in data["models"]:
+        print(item["kind"], item["id"], item["workflow"])
+    try:
+        print("FreeLLMAPI", len((await models())["models"]), "models")
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        print("FreeLLMAPI check failed", type(exc).__name__)
+    except HTTPException as exc:
+        print(exc.detail)
 
 
 if __name__ == "__main__":
-    inspect()
+    asyncio.run(inspect())
