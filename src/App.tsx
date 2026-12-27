@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { Backdrop } from './components/Backdrop'
+import { Progress } from './components/Progress'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import { usePresence } from './components/usePresence'
@@ -35,6 +36,7 @@ export function App() {
         <Sidebar />
         <div className="body">
           <TopBar full={full} onToggleFull={() => setFull(f => !f)} />
+          <div className="deck">
           <main key={page} className={`page page-${page}`} style={{ '--from': move.current.from } as CSSProperties}>
             {page === 'home' && <Home />}
             {page === 'library' && <Gallery savedOnly />}
@@ -44,6 +46,8 @@ export function App() {
             {page === 'settings' && <SettingsPage />}
             {page === 'about' && <About />}
           </main>
+          <Progress />
+          </div>
         </div>
         <dialog ref={dialog} className="card" style={{ margin: 'auto', maxWidth: 440, padding: 24, color: 'inherit' }}
           onCancel={() => setPending(null)} aria-label="Check model requirements">

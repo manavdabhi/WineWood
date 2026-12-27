@@ -15,9 +15,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.concurrency import run_in_threadpool
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import catalog
+from . import catalog, progress
 from .graphs import image_graph, music_graph, sd_graph
 
 ROOT = Path(__file__).resolve().parent
@@ -32,15 +33,23 @@ app = FastAPI(title="WineWood")
 gpu = asyncio.Lock()
 
 
-@app.middleware("http")
-async def guard(request: Request, call_next):
-    if request.headers.get("origin") not in [None, *ORIGINS]:
-        return JSONResponse({"detail": "Origin denied"}, 403)
-    if int(request.headers.get("content-length", 0)) > 30_000_000:
-        return JSONResponse({"detail": "Attachments exceed request size"}, 413)
-    return await call_next(request)
+class Guard:
+    """Plain ASGI on purpose. @app.middleware("http") hides disconnects, so Cancel would never reach ComfyUI."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        reply = self.app
+        if scope["type"] == "http":
+            headers = Headers(scope=scope)
+            if headers.get("origin") not in [None, *ORIGINS]:
+                reply = JSONResponse({"detail": "Origin denied"}, 403)
+            elif int(headers.get("content-length", 0)) > 30_000_000:
+                reply = JSONResponse({"detail": "Attachments exceed request size"}, 413)
+        await reply(scope, receive, send)
 
 
+app.add_middleware(Guard)
 app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "POST"],
                    allow_headers=["Content-Type"])
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
@@ -79,6 +88,7 @@ class Generation(Input):
     lyrics: str | None = Field(default=None, max_length=32000)
     seed: int = Field(ge=0, le=2**53-1)
     photos: list[str] = Field(default_factory=list, max_length=2)
+    jobId: str = Field(default="", max_length=64)
 
     @model_validator(mode="after")
     def validate_model(self):
@@ -262,23 +272,25 @@ async def render(client, req, request):
             graph["1"]["inputs"]["ckpt_name"] = checkpoint
     if await request.is_disconnected():
         raise HTTPException(499, "Cancelled")
-    submission = await client.post(COMFY+"/prompt", json={"prompt": graph})
-    if submission.status_code == 400:
-        raise HTTPException(502, "ComfyUI rejected the workflow. Check checkpoint names and installed nodes.")
-    pid = submission.raise_for_status().json()["prompt_id"]
-    try:
-        async with asyncio.timeout(3600):
-            while True:
-                if await request.is_disconnected():
-                    raise HTTPException(499, "Cancelled")
-                history = (await client.get(COMFY+"/history/"+pid)).raise_for_status().json()
-                if pid in history:
-                    break
-                await asyncio.sleep(.75)
-    except BaseException:
-        await post(client, COMFY+"/queue", json={"delete": [pid]})
-        await post(client, COMFY+"/interrupt", json={"prompt_id": pid})
-        raise
+    async with progress.watch(COMFY, req.jobId, graph) as client_id:
+        submission = await client.post(COMFY+"/prompt", json={"prompt": graph, "client_id": client_id})
+        if submission.status_code == 400:
+            raise HTTPException(502, "ComfyUI rejected the workflow. Check checkpoint names and installed nodes.")
+        pid = submission.raise_for_status().json()["prompt_id"]
+        try:
+            async with asyncio.timeout(3600):
+                while True:
+                    if await request.is_disconnected():
+                        raise HTTPException(499, "Cancelled")
+                    history = (await client.get(COMFY+"/history/"+pid)).raise_for_status().json()
+                    if pid in history:
+                        break
+                    await asyncio.sleep(.75)
+        except BaseException:
+            await post(client, COMFY+"/queue", json={"delete": [pid]})
+            await post(client, COMFY+"/interrupt", json={"prompt_id": pid})
+            raise
+    progress.report(req.jobId, "finishing")
     record = history[pid]
     if record.get("status", {}).get("status_str") == "error":
         raise HTTPException(502, "ComfyUI generation failed. Check its log and GPU memory.")
@@ -320,7 +332,9 @@ async def cloud_image(req):
 @app.post("/api/generate")
 async def generate(req: Generation, request: Request):
     if req.modelId.startswith("cloud:"):
+        progress.report(req.jobId, "cloud")
         return await cloud_image(req)
+    progress.report(req.jobId, "waiting")
     async with gpu, httpx.AsyncClient(timeout=120, trust_env=False) as client:
         try:
             if not gpu_ready:
@@ -330,6 +344,11 @@ async def generate(req: Generation, request: Request):
             raise HTTPException(504, "Generation timed out") from e
         except (KeyError, IndexError, TypeError) as e:
             raise HTTPException(502, "Incomplete ComfyUI response") from e
+
+
+@app.get("/api/progress/{job}")
+async def job_progress(job: str):
+    return progress.JOBS.get(job) or {"stage": "waiting", "value": 0, "max": 0}
 
 
 @app.get("/api/media/{uid}")

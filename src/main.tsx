@@ -1,6 +1,6 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import '@fontsource-variable/inter-tight/wght.css'
+import '@fontsource-variable/outfit/wght.css'
 import './styles.css'
 import { App } from './App'
 import { StoreProvider } from './store'

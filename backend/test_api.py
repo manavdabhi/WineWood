@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import io
 import json
@@ -59,12 +60,14 @@ class Pipeline(unittest.TestCase):
             self.graph = json.loads(request.content)["prompt"]
             return httpx.Response(200, json={"prompt_id": "pid"})
         if path == "/history/pid":
+            if getattr(self, "pending", False):
+                return httpx.Response(200, json={})
             key = "images" if self.image else "audio"
             item = {"filename": "output", "subfolder": "", "type": "output"}
             return httpx.Response(200, json={"pid": {"outputs": {"13": {key: [item]}}}})
         if path == "/view":
             return httpx.Response(200, content=b"\x89PNG\r\n\x1a\n" if self.image else b"fLaC")
-        self.assertIn(path, ["/api/generate", "/free", "/queue"])
+        self.assertIn(path, ["/api/generate", "/free", "/queue", "/interrupt"])
         return httpx.Response(200, json={})
 
     def test_cloud(self):
@@ -139,3 +142,51 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(self.graph["22"]["inputs"]["text"], "edited")
             r = self.client.post("/api/generate", json=dict(self.req, modelId="workflow:../other", refined="edited", seed=8))
             self.assertEqual(r.status_code, 422)
+
+    def test_progress(self):
+        graph = {"1": {"class_type": "CheckpointLoaderSimple"}, "2": {"class_type": "CLIPTextEncode"},
+                 "4": {"class_type": "EmptyLatentImage"}, "8": {"class_type": "KSampler"}, "9": {"class_type": "VAEDecode"}}
+        def seen(kind, **data):
+            main.progress.follow("job", graph, {"type": kind, "data": data})
+            return self.client.get("/api/progress/job").json()
+        self.assertEqual(self.client.get("/api/progress/nothing").json()["stage"], "waiting")
+        self.assertEqual(seen("executing", node="1")["stage"], "loading")
+        self.assertEqual(seen("executing", node="2")["stage"], "reading")
+        self.assertEqual(seen("executing", node="4")["stage"], "reading")
+        self.assertEqual(seen("progress", node="8", value=7, max=28), {"stage": "creating", "value": 7, "max": 28})
+        self.assertEqual(seen("executing", node="8")["value"], 7)
+        self.assertEqual(seen("executing", node="9")["stage"], "finishing")
+        self.assertEqual(seen("executing", node=None)["stage"], "finishing")
+
+    def test_generation_works_without_the_progress_stream(self):
+        with patch.object(main, "COMFY", "http://127.0.0.1:9"):
+            r = self.client.post("/api/generate", json=dict(self.req, refined="city", seed=8, jobId="quiet"))
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.client.get("/api/progress/quiet").json()["stage"], "finishing")
+
+    def test_cancel_reaches_comfyui(self):
+        self.pending = True
+        body = json.dumps(dict(self.req, refined="city", seed=8)).encode()
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+                 "path": "/api/generate", "raw_path": b"/api/generate", "query_string": b"", "root_path": "",
+                 "headers": [(b"host", b"localhost"), (b"content-type", b"application/json")],
+                 "client": ("127.0.0.1", 1), "server": ("localhost", 80)}
+        incoming = [{"type": "http.request", "body": body, "more_body": False}]
+
+        async def receive():
+            # The browser goes away as soon as the prompt has been submitted.
+            while not incoming and "/history/pid" not in self.calls:
+                await asyncio.sleep(.01)
+            return incoming.pop() if incoming else {"type": "http.disconnect"}
+
+        async def send(message):
+            pass
+
+        asyncio.run(asyncio.wait_for(main.app(scope, receive, send), 10))
+        self.assertEqual(self.calls[-2:], ["/queue", "/interrupt"])
+
+    def test_guard(self):
+        self.assertEqual(self.client.get("/api/health", headers={"origin": "http://elsewhere.test"}).status_code, 403)
+        self.assertEqual(self.client.get("/api/health", headers={"origin": "http://localhost:1420"}).status_code, 200)
+        r = self.client.post("/api/refine", content=b"{}", headers={"content-length": "30000001"})
+        self.assertEqual(r.status_code, 413)

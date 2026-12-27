@@ -21,13 +21,13 @@ const SOUNDS: [Sound, string][] = [['both', 'Both'], ['music', 'Music'], ['voice
 const LENGTHS: [number, string][] = [[30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [180, '3 minutes'], [240, '4 minutes'], [360, '6 minutes'], [600, '10 minutes']]
 
 export function SettingsPanel({ open, onToggle }: { open: boolean; onToggle: () => void }) {
-  const { kind, settings: s, setSettings, llm, model } = useApp()
+  const { kind, settings: s, setSettings, llm, model, link } = useApp()
   const row = (k: keyof Settings & ('rag' | 'refine' | 'enhance'), label: string): ReactNode => <Switch label={label} on={s[k]} onChange={v => setSettings({ [k]: v })} />
   return (
     <aside className={open ? 'card panel' : 'card panel shut'} aria-label="Generation settings">
       <button className="head" aria-expanded={open} onClick={onToggle}>
         <Gear size={18} /><b>Generation Settings</b>
-        <span className="power"><Zap size={15} fill="currentColor" strokeWidth={0} /><small>Powered by</small>{model[kind].startsWith('cloud:') ? 'FreeLLMAPI images' : llm === 'api' && s.refine ? 'FreeLLMAPI + ComfyUI' : 'Local models'}<i className="dot" /></span>
+        <span className="power"><Zap size={15} fill="currentColor" strokeWidth={0} /><small>Powered by</small>{model[kind].startsWith('cloud:') ? 'FreeLLMAPI images' : llm === 'api' && s.refine ? 'FreeLLMAPI + ComfyUI' : 'Local models'}<i className={`dot ${link}`} /></span>
         <ChevronDown size={17} className="chev" />
       </button>
       <div className="fold" inert={!open}><div>

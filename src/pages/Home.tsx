@@ -27,7 +27,7 @@ export function Home() {
     <div className={active ? 'home active' : 'home'}>
       {job ? <Stage job={job} /> : (
         <div className="hero">
-          <p className="tag">Create • Explore • Enjoy<i /></p>
+          <p className="tag"><span>Create</span> • <span>Explore</span> • <span>Enjoy</span><i /></p>
           <h1><Name /></h1>
           <p className="lead">Your Local AI Creation Studio</p>
         </div>

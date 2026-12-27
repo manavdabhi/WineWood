@@ -1,5 +1,5 @@
 import { Bookmark, Check, Pencil, Play, RefreshCw, RotateCcw, Sparkles, X } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type CSSProperties } from 'react'
 import { modelName } from '../lib/models'
 import type { Creation } from '../lib/types'
 import { useApp, useCreation, type Job } from '../store'
@@ -69,13 +69,28 @@ export function Stage({ job }: { job: Job }) {
     <section className="card stage busy" role="alert"><h2>That did not work</h2><p>{job.message}</p>
       <footer><button className="pill" onClick={cancel}>Close</button><button className="primary" onClick={submit}>Try again</button></footer></section>
   )
-  const making = job.stage === 'making'
-  return (
+  if (job.stage === 'refining') return (
     <section className="card stage busy" aria-live="polite">
       <Sparkles className="spark pulse" size={38} fill="currentColor" strokeWidth={1} />
-      <h2>{making ? (job.req.kind === 'image' ? 'Creating your image' : 'Creating your music') : 'Refining your prompt'}</h2>
-      <div className="progress loop" role="progressbar"><i /></div>
-      <p>{making ? job.label : 'You can check it before anything is created.'}</p>
+      <h2>Refining your prompt</h2>
+      <p className="gleam">{job.req.prompt}</p>
+      <button className="pill" onClick={cancel}>Cancel</button>
+    </section>
+  )
+  return <Making job={job} />
+}
+
+/** Something to watch while it is made: a picture coming into focus, or a sound taking shape. */
+function Making({ job }: { job: Extract<Job, { stage: 'making' }> }) {
+  const { cancel } = useApp()
+  const { req, progress: { stage, value, max } } = job, image = req.kind === 'image'
+  const done = stage === 'finishing' ? 1 : stage === 'creating' && max ? value / max : 0
+  const [w, h] = req.settings.resolution.split(' × ').map(Number)
+  return (
+    <section className="card stage busy making" style={{ '--done': done } as CSSProperties}>
+      {image ? <div className="dream" style={{ aspectRatio: w / h }} aria-hidden="true"><i /><i /><i /><i /><span /></div>
+        : <div className="bars" aria-hidden="true">{Array.from({ length: 36 }, (_, i) => <i key={i} style={{ animationDuration: `${0.8 + ((i * 7) % 9) / 10}s`, animationDelay: `-${((i * 13) % 17) / 10}s`, height: `${34 + 66 * Math.abs(Math.sin(i * 0.55))}%` }} />)}</div>}
+      <div role="status"><h2>{image ? 'Creating your image' : 'Creating your music'}</h2></div>
       <button className="pill" onClick={cancel}>Cancel</button>
     </section>
   )

@@ -12,11 +12,11 @@ export function usePopover() {
   useLayoutEffect(() => {
     if (!open || !ref.current) return
     // The menu hangs off its positioned parent, which on narrow windows is the whole button bar.
-    const host = ref.current.querySelector<HTMLElement>('.menu')?.offsetParent ?? ref.current
+    const pop = ref.current.querySelector<HTMLElement>('.menu'), host = pop?.offsetParent ?? ref.current
     const me = host.getBoundingClientRect(), room = (ref.current.closest('.page') ?? document.documentElement).getBoundingClientRect()
     const above = me.top - room.top - GAP - 4, below = room.bottom - me.bottom - GAP - 10
     const side = above >= below ? 'up' : 'down'
-    setPlace({ side, style: { maxHeight: Math.min(400, Math.max(150, side === 'up' ? above : below)) } })
+    setPlace({ side, style: { maxHeight: Math.min(400, Math.max(150, side === 'up' ? above : below)), right: Math.min(0, Math.round(me.right - (pop?.offsetWidth ?? 0) - room.left - 10)) } })
   }, [open])
   useEffect(() => {
     if (!open) return
