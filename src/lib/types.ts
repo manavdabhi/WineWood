@@ -8,11 +8,13 @@ export interface Settings {
   resolution: string
   ratio: string
   size: '480p' | '720p' | '1080p' | '2K' | '4K'
+  /** Voice and language are read from the prompt, see song.ts. */
   sound: Sound
   language: string
   length: number
-  rag: boolean
   refine: boolean
+  /** Show the refined prompt and wait before making anything. */
+  check: boolean
   enhance: boolean
 }
 

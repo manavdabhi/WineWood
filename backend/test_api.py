@@ -7,13 +7,12 @@ from PIL import Image
 import tempfile
 import unittest
 from pathlib import Path
-import unittest.mock
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 from fastapi.testclient import TestClient
 
-from . import main
+from . import formats, main
 
 
 def png(width, height):
@@ -223,86 +222,66 @@ class Pipeline(unittest.TestCase):
             self.assertNotIn("0123456789abcdef", r.text)
             self.assertEqual(len(self.asked), tries)
 
-    def hub(self, events, asked):
-        """A small copy of the music page on Hugging Face."""
-        field = lambda i, label, value, kind="textbox", **more: {"id": i, "type": kind, "props": {"label": label, "value": value} | more}
-        page = {"components": [
-            field(9, None, "kept"), field(1, "Prompt", None), field(2, "Lyrics", None),
-            field(3, "Vocal Language", "unknown", choices=[["unknown", "unknown"], ["hi", "hi"]]),
-            field(4, "Random Seed", True), field(5, "Seed", "-1"), field(6, "Audio Duration (seconds)", -1),
-            field(7, "batch size", 2), field(8, "Audio Format", "mp3"), field(10, None, "hidden", "state")],
-            "dependencies": [{"id": 3, "api_name": "other", "inputs": []},
-                             {"id": 77, "api_name": "generation_wrapper", "inputs": [9, 1, 2, 3, 4, 5, 6, 7, 8, 10]}]}
+    def test_music_through_the_gateway(self):
+        req = dict(kind="music", modelId="cloud:", prompt="song", refined="soft song", lyrics="la", seed=5, settings={"length": 30})
         def reply(request):
-            path = request.url.path
-            if path == "/api/whoami-v2":
-                good = request.headers["authorization"] == "Bearer hf_" + "a" * 30
-                return httpx.Response(200 if good else 401, json={})
-            self.assertEqual(request.headers["x-hf-authorization"], "Bearer hf_" + "a" * 30)
-            if path == "/config":
-                return httpx.Response(200, json=page)
-            if path == "/gradio_api/queue/join":
-                asked.append(json.loads(request.content))
-                return httpx.Response(200, json={"event_id": "e"})
-            if path == "/gradio_api/queue/data":
-                return httpx.Response(200, text="".join(f"data: {json.dumps(e)}\n\n" for e in events))
-            return httpx.Response(200, content=b"fLaCsong") if path.endswith("=/tmp/a.flac") else httpx.Response(404)
+            path = request.url.path.removeprefix("/v1")
+            if path == "/models":
+                return httpx.Response(200, json={"data": [{"id": "auto"}, {"id": "gpt"}, {"id": "acme/my-music"}]})
+            body = json.loads(request.content)
+            self.sent.append((path, body))
+            if body.get("model") in self.good or path in self.good:
+                return httpx.Response(200, content=b"ID3tune")
+            return httpx.Response(self.status, json={"error": {"message": "Unknown audio model"}})
         self.handler = reply
-        self.page = page
-        return patch.object(main, "HF_KEY", "hf_" + "a" * 30)
-
-    def test_music_from_hugging_face(self):
-        asked, skip = [], {"__type__": "update"}
-        events = [{"msg": "estimation", "rank": 2}, {"msg": "process_starts"},
-                  {"msg": "progress", "progress_data": [{"progress": .4}]},
-                  {"msg": "process_generating", "success": True, "output": {"data": [["add", [0, "value"], {"path": "/tmp/a.flac"}]]}},
-                  {"msg": "process_completed", "success": True, "output": {"data": [skip, skip]}}]
-        req = dict(kind="music", modelId="hf:ace-step", prompt="song", refined="soft song", lyrics="la la", seed=5, jobId="hub")
-        with self.hub(events, asked):
-            r = self.client.post("/api/generate", json=dict(req, settings={"language": "Hindi", "length": 60}))
-            self.assertEqual(r.status_code, 200, r.text)
-            self.assertEqual(asked[0]["fn_index"], 77)
-            self.assertEqual(asked[0]["data"], ["kept", "soft song, vocals and instruments", "la la", "hi", False, "5", 60, 1, "flac", None])
-            self.assertEqual(main.progress.JOBS["hub"], {"stage": "cloud", "value": 40, "max": 100})
-            self.assertEqual(self.client.get(r.json()["mediaUrl"]).content, b"fLaCsong")
-            self.client.post("/api/generate", json=dict(req, settings={"sound": "music"}))
-            self.assertEqual(asked[1]["data"][1:4], ["soft song, instrumental", "[Instrumental]", "unknown"])
-            events[:] = [{"msg": "process_completed", "success": False, "output": {"error": "You have exceeded your ZeroGPU runs limit."}}]
-            r = self.client.post("/api/generate", json=req)
-            self.assertEqual((r.status_code, "for today is used up" in r.text), (502, True))
-            del self.page["components"][1]["props"]["label"]
-            self.assertIn("has changed", self.client.post("/api/generate", json=req).text)
-        with patch.object(main, "HF_KEY", None):
-            self.assertIn("Add your Hugging Face key", self.client.post("/api/generate", json=req).text)
-        self.assertEqual(self.client.post("/api/generate", json=dict(req, kind="image")).status_code, 422)
-
-    def test_hugging_face_key(self):
-        env = Path(self.temp.name)/".env"
-        with self.hub([], []), patch.object(main.setup, "FILE", env), patch.object(main, "HF_KEY", None):
-            for bad in ["freellmapi-abc", "hf_" + "b" * 30]:
-                self.assertEqual(self.client.post("/api/setup", json={"hf": bad}).status_code, 422)
-            self.assertFalse(env.exists())
-            with patch.object(main.setup, "status", unittest.mock.AsyncMock(return_value={})):
-                r = self.client.post("/api/setup", json={"hf": " hf_" + "a" * 30 + " "})
-                self.assertEqual(r.json(), {"hf": {"key": True, "end": "aaaa"}})
-                self.assertIn("HF_TOKEN=hf_aaa", env.read_text())
-                self.assertFalse(self.client.post("/api/setup", json={"hf": ""}).json()["hf"]["key"])
-            self.assertNotIn("HF_TOKEN", env.read_text())
-
-    def test_named_gateway_music(self):
-        req = dict(kind="music", modelId="cloud:my-music", prompt="song", refined="soft song", lyrics="la", seed=5)
-        sent = []
-        def reply(request):
-            sent.append((request.url.path, json.loads(request.content)))
-            return httpx.Response(200, content=self.sound)
-        self.handler, self.sound = reply, b"ID3tune"
-        r = self.client.post("/api/generate", json=req)
-        self.assertEqual(sent[0][0], "/v1/audio/speech")
-        self.assertEqual(sent[0][1]["model"], "my-music")
+        def go(good, status=400, **more):
+            self.good, self.status, self.sent = good, status, []
+            return self.client.post("/api/generate", json=req | more)
+        r = go(["acme/my-music"])
+        self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(self.client.get(r.json()["mediaUrl"]).headers["content-type"], "audio/mpeg")
-        self.sound = b"<html>"
-        self.assertEqual(self.client.post("/api/generate", json=req).status_code, 502)
-        self.assertEqual(self.client.post("/api/generate", json=dict(req, modelId="cloud:")).status_code, 422)
+        self.assertEqual(go(["facebook/musicgen-small"]).status_code, 200)
+        self.assertEqual(go(["/music/generations"]).status_code, 200)
+        self.assertEqual(self.sent[0][1]["duration"], 30)
+        r = go([])
+        self.assertEqual(r.status_code, 502)
+        self.assertIn("no music model", r.text)
+        self.assertTrue(all(b.get("model") for p, b in self.sent if p == "/audio/speech"), "speech must never be left to choose")
+        self.assertIn("free limit", go([], 429).text)
+        r = go(["mine"], modelId="cloud:mine")
+        self.assertEqual([b["model"] for _, b in self.sent], ["mine"])
+        self.assertIn("Unknown audio model", go([], modelId="cloud:mine").text)
+
+    def test_length_and_formats(self):
+        def flac(seconds, rate=44100):
+            out = io.BytesIO()
+            formats.soundfile.write(out, formats.numpy.full((seconds * rate, 2), .5, "float32"), rate, format="FLAC")
+            return out.getvalue()
+        length = lambda data: formats.soundfile.info(io.BytesIO(data)).duration
+        self.assertEqual(length(formats.fit(flac(9), 3)), 3)
+        short = flac(3)
+        self.assertIs(formats.fit(short, 3), short)
+        self.assertEqual(formats.fit(b"fLaCbroken", 3), b"fLaCbroken")
+        song, picture = "0" * 8 + "-0000-4000-8000-" + "1" * 12, "0" * 8 + "-0000-4000-8000-" + "2" * 12
+        (Path(self.temp.name)/f"{song}.flac").write_bytes(short)
+        (Path(self.temp.name)/f"{picture}.png").write_bytes(png(64, 48))
+        get = lambda uid, kind: self.client.get(f"/api/media/{uid}", params={"format": kind})
+        for kind in ("mp3", "wav", "flac"):
+            r = get(song, kind)
+            self.assertEqual(r.headers["content-type"], formats.MIME["." + kind])
+            self.assertEqual(formats.suffix(r.content), "." + kind)
+            self.assertAlmostEqual(length(r.content), 3, delta=.1)
+        for kind, name in (("png", "PNG"), ("jpg", "JPEG"), ("webp", "WEBP")):
+            with Image.open(io.BytesIO(get(picture, kind).content)) as image:
+                self.assertEqual((image.format, image.size), (name, (64, 48)))
+        self.assertEqual(get(song, "jpg").status_code, 422)
+        self.assertEqual(get(picture, "mp3").status_code, 422)
+        self.assertEqual(get(song, "exe").status_code, 422)
+        graph = {"1": {"class_type": "EmptyAceStep1.5LatentAudio", "inputs": {"seconds": 180}},
+                 "2": {"class_type": "TextEncodeAceStepAudio1.5", "inputs": {"duration": 180.0, "tags": "$prompt", "bpm": 120}}}
+        req = main.Generation(kind="music", modelId="workflow:x", prompt="a", refined="b", seed=1, settings={"length": 60})
+        main.catalog.bind(graph, req)
+        self.assertEqual((graph["1"]["inputs"]["seconds"], graph["2"]["inputs"]), (60, {"duration": 60, "tags": "b", "bpm": 120}))
 
     def test_updated_files_end_the_api(self):
         fresh, ended = main.fresh, []
@@ -357,6 +336,63 @@ class Pipeline(unittest.TestCase):
             self.assertNotIn("FASTLLM_KEY", env.read_text())
             r = self.client.post("/api/setup", json={"key": "freellmapi-good"}, headers={"Origin": "http://evil.example"})
             self.assertEqual(r.status_code, 403)
+
+    def test_every_installed_model_can_run(self):
+        """Installing a music model must not take the image ones away, whole or in parts."""
+        shelf = {"CheckpointLoaderSimple": ("ckpt_name", ["flux1-dev-fp8.safetensors", "ace_step_1.5_turbo.safetensors", "sd_xl_base_1.0.safetensors", "wan2.2_t2v.safetensors"]),
+                 "UNETLoader": ("unet_name", ["z_image_turbo_bf16.safetensors", "acestep_v1.5_turbo.safetensors", "qwen_image_fp8.safetensors"]),
+                 "CLIPLoader": ("clip_name", ["qwen_0.6b_ace15.safetensors", "qwen_1.7b_ace15.safetensors", "qwen_3_4b.safetensors", "umt5_xxl.safetensors"]),
+                 "VAELoader": ("vae_name", ["ace_1.5_vae.safetensors", "ae.safetensors"])}
+        graphs, lacks = [], set()
+        async def comfy(client, url):
+            name = url.rsplit("/", 1)[-1]
+            if name == "system_stats":
+                return {}
+            if name in lacks:
+                return {}
+            key, files = shelf.get(name, ("", []))
+            spec = {key: ["COMBO", {"options": files}]} if name == "VAELoader" else {key: [files]}
+            if name == "ModelSamplingAuraFlow":
+                spec = {"model": ["MODEL"], "sampling": ["COMBO", {"default": "flow"}]}
+            return {name: {"input": {"required": spec}}}
+        def handler(request):
+            if request.url.path == "/prompt":
+                graphs.append(json.loads(request.content)["prompt"])
+                return httpx.Response(400, json={"error": {"message": "x"}, "node_errors": {"1": {"class_type": "KSampler", "errors": [{"message": "Value not in list", "details": "sampler_name"}]}}})
+            return httpx.Response(200, json={"models": []})
+        self.handler = handler
+        client = httpx.AsyncClient()
+        async def one(uid, kind):
+            req = main.Generation(**self.req | dict(kind=kind, modelId=uid), refined="a", seed=1)
+            request = MagicMock()
+            request.is_disconnected = AsyncMock(return_value=False)
+            with self.assertRaises(main.HTTPException) as caught:
+                await main.render(client, req, request)
+            return caught.exception.detail
+        with patch.object(main.catalog, "read", comfy):
+            files = asyncio.run(main.catalog.installed(client, "http://x"))
+            rows = {r["name"]: r for r in main.catalog.rows(files)}
+            self.assertEqual({n for n, r in rows.items() if r["workflow"] != "unsupported" and r["kind"] == "image"},
+                             {"flux1-dev-fp8.safetensors", "sd_xl_base_1.0.safetensors", "z_image_turbo_bf16.safetensors"})
+            self.assertEqual({n for n, r in rows.items() if r["workflow"] != "unsupported" and r["kind"] == "music"},
+                             {"ace_step_1.5_turbo.safetensors", "acestep_v1.5_turbo.safetensors"})
+            self.assertIn("videos", rows["wan2.2_t2v.safetensors"]["why"])
+            self.assertIn("vae/qwen_image_vae.safetensors", rows["qwen_image_fp8.safetensors"]["why"])
+            for row in rows.values():
+                if row["workflow"] == "unsupported":
+                    self.assertIn("cannot run yet", asyncio.run(one(row["id"], row["kind"])))
+                    continue
+                self.assertIn("Value not in list: sampler_name", asyncio.run(one(row["id"], row["kind"])))
+                graph = graphs.pop()
+                for node in graph.values():  # every wire leads to a node that is there
+                    self.assertTrue(all(v[0] in graph for v in node["inputs"].values() if isinstance(v, list)))
+                self.assertIn(row["name"], [v for v in graph["1"]["inputs"].values()])
+                if "z_image" in row["name"]:
+                    self.assertEqual(graph["30"]["inputs"], {"clip_name": "qwen_3_4b.safetensors", "type": "lumina2"})
+                    self.assertEqual(graph["4"]["inputs"]["sampling"], "flow")
+            lacks.add("ModelSamplingAuraFlow")
+            self.assertIn("Update ComfyUI", asyncio.run(one("unet:z_image_turbo_bf16.safetensors", "image")))
+        self.assertIn("ran out of memory", main.broke({"status": {"messages": [["execution_error", {"exception_message": "Allocation on device"}]]}}))
 
     def test_progress(self):
         graph = {"1": {"class_type": "CheckpointLoaderSimple"}, "2": {"class_type": "CLIPTextEncode"},

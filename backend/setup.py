@@ -6,8 +6,6 @@ from pathlib import Path
 import httpx
 from dotenv import dotenv_values, set_key, unset_key
 
-from . import songs
-
 FILE = Path(__file__).with_name(".env")
 # FreeLLMAPI's desktop app starts at 31415 and moves up when that is taken. Its server uses 3001.
 GATEWAYS = (31415, 31416, 31417, 31418, 3001)
@@ -97,16 +95,6 @@ async def add_key(key, current_url):
         raise ValueError("FreeLLMAPI did not accept that key. Copy it again from the top of its Keys page.")
     store(FASTLLM_URL=url, FASTLLM_KEY=key)
     return url, key
-
-
-async def add_hf(key):
-    """Check a Hugging Face key and save it. Raises ValueError in plain words."""
-    key = key.strip()
-    if not re.fullmatch(r"hf_[A-Za-z0-9]{20,100}", key):
-        raise ValueError("That is not a Hugging Face key. It starts with hf_ and comes from your Hugging Face settings.")
-    await songs.check(key)
-    store(HF_TOKEN=key)
-    return key
 
 
 async def add_comfy():

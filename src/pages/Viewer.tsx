@@ -1,8 +1,9 @@
-import { ArrowLeft, Bookmark, ChevronLeft, ChevronRight, Download } from 'lucide-react'
+import { ArrowLeft, Bookmark, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react'
 import { Art, useTrueSize, Wave } from '../components/Art'
 import { Copy } from '../components/Copy'
 import { Player } from '../components/Player'
+import { Save } from '../components/Save'
 import { agentById } from '../lib/agents'
 import { modelName } from '../lib/models'
 import type { Creation } from '../lib/types'
@@ -56,11 +57,11 @@ export function Viewer({ c, list, onGo, onClose }: { c: Creation; list: Creation
             <dl><div><dt>Made</dt><dd>{new Date(c.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</dd></div>
               <div><dt>Agent</dt><dd>{agentById(c.agentId).name}</dd></div>
               <div><dt>Model</dt><dd>{modelName(c.modelId)}</dd></div>
-              <div><dt>{image ? 'Size' : 'Sound'}</dt><dd>{image ? `${w} × ${h}` : { both: 'Voice and music', music: 'Music only', voice: 'Voice only' }[c.settings.sound]}</dd></div></dl>
+              {image && <div><dt>Size</dt><dd>{w} × {h}</dd></div>}</dl>
           </div>
           <footer>
             <button className="pill" onClick={() => app.toggleSaved(c.id)}><Bookmark size={15} fill="currentColor" />Remove from library</button>
-            {c.mediaUrl && <button className="primary" onClick={() => app.saveFile(c)}><Download size={16} />Save to gallery</button>}
+            <Save c={c} look="primary" />
           </footer>
         </aside>
       </div>

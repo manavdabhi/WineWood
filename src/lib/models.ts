@@ -7,6 +7,10 @@ export interface Model {
   workflow: string
   memory: number | null
   photos: boolean
+  /** What kind of model it is, in words. */
+  label?: string
+  /** Why it cannot run yet. */
+  why?: string
   /** The most pixels it draws itself. Anything larger is enlarged afterwards. */
   pixels?: number
 }
@@ -17,26 +21,21 @@ export interface Catalog {
   errors: string[]
   /** Missing from an API older than this. */
   version?: number
-  /** A Hugging Face key is saved. */
-  hf?: boolean
 }
 
-/** The free music model on Hugging Face. */
-export const HF_MUSIC = 'hf:ace-step'
 /** Made in the cloud, not by ComfyUI. */
-export const isCloud = (id: string) => /^(cloud|hf):/.test(id)
+export const isCloud = (id: string) => id.startsWith('cloud:')
 
 export function modelName(id: string) {
-  if (id === HF_MUSIC) return 'Hugging Face · ACE-Step'
   if (id.startsWith('cloud:')) return 'FreeLLMAPI · ' + (id.slice(6) || 'Auto')
   if (id === 'hidream-o1') return 'HiDream-O1'
-  if (id === 'ace-step') return 'ACE-Step'
-  return id.replace(/^(comfy|workflow):/, '') || 'Choose model'
+  if (id === 'ace-step' || id.startsWith('hf:')) return 'ACE-Step'
+  return id.replace(/^(comfy|unet|workflow):/, '') || 'Choose model'
 }
 
 export function warning(m: Model, device: Catalog['device']) {
   const { ram, vram } = device
-  if (!m.memory) return 'Memory needs are unknown. Only use a checkpoint compatible with the indicated workflow.'
+  if (!m.memory) return 'WineWood does not know how much memory this model needs. If it is large for your graphics card, it may run slowly.'
   if (!ram || !vram) return 'WineWood could not verify available hardware for this model.'
   if (vram + 0.25 < m.memory || ram < m.memory + 3)
     return 'This model may exceed your graphics or system memory. It may run slowly or fail to load.'
@@ -44,9 +43,8 @@ export function warning(m: Model, device: Catalog['device']) {
 }
 
 export function details(m: Model) {
-  if (m.workflow === 'unsupported') return 'Requires a separate ComfyUI workflow'
-  if (m.workflow === 'sd') return 'Standard SD / SDXL workflow · verify compatibility'
-  return m.workflow + (m.memory ? ' · estimated ' + m.memory + ' GB VRAM' : ' · memory unknown')
+  if (m.workflow === 'unsupported') return m.why ?? 'WineWood cannot run this one yet'
+  return (m.label ?? m.workflow) + (m.memory ? ' · estimated ' + m.memory + ' GB VRAM' : ' · memory unknown')
 }
 
 export const LANGUAGES = [

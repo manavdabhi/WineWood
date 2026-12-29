@@ -1,18 +1,17 @@
 import { call, listModels } from './engine'
-import { HF_MUSIC, isCloud, type Catalog } from './models'
+import { isCloud, type Catalog } from './models'
 import type { Kind } from './types'
 
 /** What the API found on this computer. Missing when the API is off or older than this page. */
 export interface Helper {
   gateway: { state: 'ok' | 'empty' | 'badkey' | 'nokey' | 'closed'; key: boolean; end: string; found: string | null }
   comfy: { ok: boolean; found: string | null }
-  hf?: { key: boolean; end: string }
 }
 export type Cloud = 'unknown' | 'ok' | 'empty' | 'closed' | 'badkey' | 'error'
 
 export const askHelper = (signal: AbortSignal) => call<Helper>('/setup', signal).catch(() => null)
 /** Saves a key or address, which the API uses at once. Returns what went wrong, or '' when it is saved. */
-export const tellHelper = (body: { key: string } | { hf: string } | { comfy: true }) =>
+export const tellHelper = (body: { key: string } | { comfy: true }) =>
   call<Helper>('/setup', AbortSignal.timeout(20_000), body).then(() => '', (e: Error) => e.message)
 
 /** Asks the API whether FreeLLMAPI answers it. */
@@ -26,11 +25,11 @@ export const askCloud = (signal: AbortSignal): Promise<{ cloud: Cloud; list: str
 export const looksLikeKey = (s: string) => /^(cf[a-z]{2}_|sk-|freellmapi-|hf_|gsk_|AIza|bearer\s)/i.test(s.trim())
 
 /** The API version these screens need. Raise it together with VERSION in backend/fresh.py. */
-const API = 3
+const API = 5
 const outdated = ({ catalog, off }: Known) => !off && (catalog.version ?? 0) < API
 
-export type ServiceId = 'api' | 'ollama' | 'gateway' | 'comfy' | 'hf'
-export interface Step { text: string; done: boolean; links?: [string, string][]; copy?: string; part?: 'key' | 'hf' | 'comfy' }
+export type ServiceId = 'api' | 'ollama' | 'gateway' | 'comfy'
+export interface Step { text: string; done: boolean; links?: [string, string][]; copy?: string; part?: 'key' | 'comfy' }
 export interface Service { id: ServiceId; name: string; does: string; ok: boolean; now: string; steps: Step[] }
 export type Missing = Service | { id: 'refiner' | 'model'; kind: Kind }
 
@@ -62,19 +61,12 @@ export function services(known: Known): Record<ServiceId, Service> {
       ],
     },
     gateway: {
-      id: 'gateway', name: 'FreeLLMAPI', does: 'Cloud images, cloud refining, and music models you name', ok: cloud === 'ok',
+      id: 'gateway', name: 'FreeLLMAPI', does: 'Images, music and refining in the cloud', ok: cloud === 'ok',
       now: { ok: 'Connected', empty: 'No provider added yet', badkey: helper?.gateway.key ? 'Key not accepted' : 'Needs its key', closed: helper?.gateway.found ? 'Open, not connected yet' : 'Not running', error: 'Not answering properly', unknown: 'Not checked yet' }[cloud],
       steps: [
         { text: 'Install FreeLLMAPI, open it and leave it open.', done: open, links: [['Microsoft Store', 'https://apps.microsoft.com/detail/9PBN6G8K2B7F'], ['Other downloads', 'https://github.com/tashfeenahmed/freellmapi/releases/latest']] },
         { text: 'On its Keys page, add a provider. For Cloudflare that is your Account ID and a Workers AI token.', done: cloud === 'ok', links: [...(helper?.gateway.found ? [['Open its Keys page', helper.gateway.found + '/keys'] as [string, string]] : []), ['Get a Cloudflare token', 'https://dash.cloudflare.com/?to=/:account/ai/workers-ai']] },
         { text: 'Copy the key at the top of that page, the one that starts with freellmapi-, and paste it here.', done: accepted, part: 'key' },
-      ],
-    },
-    hf: {
-      id: 'hf', name: 'Hugging Face', does: 'Makes music in the cloud, free every day', ok: !!catalog.hf, now: catalog.hf ? 'Connected' : 'Needs its key',
-      steps: [
-        { text: 'Create a free Hugging Face account, or sign in. A key you already use in FreeLLMAPI works here too.', done: !!catalog.hf, links: [['Create an account', 'https://huggingface.co/join']] },
-        { text: 'Create a key of the type Read, copy it, and paste it here. It starts with hf_.', done: !!catalog.hf, part: 'hf', links: [['Create a key', 'https://huggingface.co/settings/tokens/new?tokenType=read']] },
       ],
     },
     comfy: {
@@ -98,10 +90,9 @@ export function missing(known: Known, want: { kind: Kind; refine: boolean; llm: 
     if (!all.ollama.ok) list.push(all.ollama)
     else if (!has('llm', want.ollama)) list.push({ id: 'refiner', kind: want.kind })
   }
-  const cloudModel = want.model.startsWith('cloud:')
-  if (want.model === HF_MUSIC && !all.hf.ok) list.push(all.hf)
+  const cloudModel = isCloud(want.model)
   if (cloudBad && (cloudModel || (want.refine && want.llm === 'api'))) list.push(all.gateway)
-  if (!isCloud(want.model) && !has(want.kind, want.model)) {
+  if (!cloudModel && !has(want.kind, want.model)) {
     if (known.catalog.models.some(m => m.kind === want.kind && m.workflow !== 'unsupported')) list.push({ id: 'model', kind: want.kind })
     else list.push({ ...all.comfy, ok: false, now: all.comfy.ok ? `No ${want.kind} model yet` : all.comfy.now, steps: all.comfy.steps.map((s, i, a) => (i === a.length - 1 ? { ...s, done: false, links: s.links?.filter(([l]) => l.toLowerCase().startsWith(want.kind)) } : s)) })
   }

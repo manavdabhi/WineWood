@@ -40,7 +40,11 @@ npm run tauri build
 
 Open **Settings**. The **Setup** part shows what is running and what is missing, with a link or a step for each. Paste your FreeLLMAPI key there and press **Connect**: WineWood checks it, keeps it on your computer in `backend/.env`, and uses it right away. You do not have to edit any file. If something is missing when you press Generate, WineWood lists it first and keeps your prompt.
 
-**Music without a big graphics card:** choose **Music**, open **Model** beside the prompt and pick **ACE-Step 1.5** under Hugging Face. It needs a free Hugging Face key of the type Read, added in Settings. Free accounts get a few minutes of computing time a day.
+**Music without a big graphics card:** choose **Music**, open **Model** beside the prompt and pick **Auto** under FreeLLMAPI. WineWood looks for a music model among the ones FreeLLMAPI offers. To always use one of them, type its name in **Models**. FreeLLMAPI lists text-to-speech for audio, which only reads text aloud, so WineWood says so if it finds no music model there.
+
+**Voice, language and length:** say what you want in the prompt, such as "instrumental" or "in Hindi". The length in Generation Settings is used every time you generate, also with Generate again.
+
+**Saving:** Save to gallery asks for the format: PNG, JPG or WebP for images, MP3, WAV or FLAC for music.
 
 ## Where things are
 
@@ -51,7 +55,8 @@ Open **Settings**. The **Setup** part shows what is running and what is missing,
 | `src/components/Setup.tsx` | The Setup cards in Settings and the list shown when something is missing |
 | `src/pages/Viewer.tsx` | Looking at one saved image or song inside the Library |
 | `backend/setup.py` | Finds FreeLLMAPI and ComfyUI, checks keys and saves them in `backend/.env` |
-| `backend/songs.py` | Makes music with ACE-Step 1.5 on Hugging Face, using your own free key |
+| `backend/formats.py` | Saves images and songs in the chosen format, and ends a song at the chosen length |
+| `backend/recipes.py` | Every kind of ComfyUI model WineWood can run, and what each one needs |
 | `backend/fresh.py`, `tools/api.mjs` | Notice when the API is older than its files, for example after `git pull`, and start the new one |
 | `src/lib/sizes.ts`, `backend/sizes.py` | Ratio and quality, and the size each model draws at before the picture is brought to the chosen one |
 | `src/lib/agents.ts` | The 15 image agents and 14 song agents |
@@ -59,7 +64,8 @@ Open **Settings**. The **Setup** part shows what is running and what is missing,
 | `src/store.tsx` | App state, history and the generate flow |
 | `src/components`, `src/pages` | The screens |
 | `src/components/Progress.tsx` | The progress bar on the right, fed by `GET /api/progress/{jobId}` |
-| `src/components/Backdrop.tsx` | The moving background. Settings can turn it off, and it stays still when the system asks for less motion |
+| `src/components/Backdrop.tsx` | The moving background. It stays still when the system asks for less motion |
+| `src/lib/song.ts` | Reads voice, instrumental and language from the words of the prompt |
 | `src/styles.css` | Light and dark themes. All colors are at the top |
 | `src-tauri` | The desktop shell, with the graphics card check |
 | `docs` | Project definition and workflow charts |

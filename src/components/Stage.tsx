@@ -1,10 +1,11 @@
-import { Bookmark, Download, Check, Pencil, Play, RefreshCw, RotateCcw, TriangleAlert, X, Wrench } from 'lucide-react'
+import { Bookmark, Check, Pencil, Play, RefreshCw, RotateCcw, TriangleAlert, X, Wrench } from 'lucide-react'
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import { modelName } from '../lib/models'
 import type { Attachment, Creation, Kind, Refined, Settings } from '../lib/types'
 import { useApp, useCreation, type Job } from '../store'
 import { Art, useTrueSize } from './Art'
 import { Player } from './Player'
+import { Save } from './Save'
 
 const ratio = (s: Settings) => { const [w, h] = s.resolution.split(' × ').map(Number); return w / h }
 const plain = (r: Refined) => r.parts.map(p => p.text).join('')
@@ -84,10 +85,10 @@ function Result({ creation }: { creation: Creation }) {
         : <Dream kind="music" settings={c.settings} awake={false} />}
       caption={c.kind === 'music' && <Player c={c} />}
       words={<><Yours prompt={c.prompt} /><Told text={c.refined === c.prompt ? undefined : c.refined} lyrics={c.lyrics} />
-        <p className="meta">{modelName(c.modelId)}, {c.kind === 'image' ? `${w} × ${h}` : { both: 'voice and music', music: 'music only', voice: 'voice only' }[c.settings.sound]}{!c.mediaUrl && <i>Sample result</i>}</p></>}
+        <p className="meta">{modelName(c.modelId)}{c.kind === 'image' && `, ${w} × ${h}`}{!c.mediaUrl && <i>Sample result</i>}</p></>}
       foot={<>
         <button className="icon" title={c.saved ? 'Remove from library' : 'Keep in library'} aria-label={c.saved ? 'Remove from library' : 'Keep in library'} aria-pressed={c.saved} onClick={() => app.toggleSaved(c.id)}><Bookmark size={17} fill={c.saved ? 'currentColor' : 'none'} /></button>
-        {c.mediaUrl && <button className="pill" onClick={() => app.saveFile(c)}><Download size={15} />Save to gallery</button>}
+        <Save c={c} />
         <button className="pill" onClick={() => app.reuse(c)}><Pencil size={15} />Change</button>
         <button className="primary" onClick={() => app.again(c)}><RotateCcw size={16} />Generate again</button>
       </>} />

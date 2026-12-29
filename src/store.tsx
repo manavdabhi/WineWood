@@ -3,10 +3,11 @@ import { flushSync } from 'react-dom'
 import { AGENTS } from './lib/agents'
 import { hardware } from './lib/desktop'
 import { engine, jobProgress, localModels } from './lib/engine'
-import { keep } from './lib/keep'
+import { keep, type Format } from './lib/keep'
 import { warning, details, type Catalog, type Model, isCloud } from './lib/models'
 import { newSeed } from './lib/rng'
 import { sized } from './lib/sizes'
+import { heard, sungIn } from './lib/song'
 import { askCloud, askHelper, looksLikeKey, missing as findMissing, type Cloud, type Helper } from './lib/setup'
 import type { Attachment, Creation, Kind, PhotoMode, Progress, Refined, Request, Settings, Theme } from './lib/types'
 
@@ -28,16 +29,14 @@ interface Prefs {
   llm: 'local' | 'api'
   provider: string
   ollama: string
-  /** The slow movement in the background. */
-  motion: boolean
 }
 
 const DEFAULTS: Prefs = {
   theme: 'light', kind: 'image',
   agent: { image: 'travel', music: 'romantic' },
   model: { image: '', music: '' },
-  settings: { resolution: '1080 × 1080', ratio: '1:1', size: '1080p', sound: 'both', language: 'English', length: 180, rag: true, refine: true, enhance: false },
-  llm: 'api', provider: '', ollama: '', motion: true,
+  settings: { resolution: '1080 × 1080', ratio: '1:1', size: '1080p', sound: 'both', language: 'English', length: 180, refine: true, check: true, enhance: false },
+  llm: 'api', provider: '', ollama: '',
 }
 
 const NOTHING: Catalog['device'] = { ram: null, gpu: null, vram: null }
@@ -52,7 +51,7 @@ function loadPrefs(): Prefs {
   const p = load<Partial<Prefs>>('ww.prefs', {})
   // A key pasted where the cloud model's name goes is not kept.
   if (p.model?.image && looksLikeKey(p.model.image.replace(/^cloud:/, ''))) p.model.image = 'cloud:'
-  if (p.model?.music === 'cloud:' || (p.model?.music?.startsWith('cloud:') && looksLikeKey(p.model.music.slice(6)))) p.model.music = ''
+  if (p.model?.music && (p.model.music.startsWith('hf:') || looksLikeKey(p.model.music.replace(/^cloud:/, '')))) p.model.music = 'cloud:'
   return { ...DEFAULTS, ...p, provider: ['Claude', 'GPT', 'Gemini', 'Other'].includes(p.provider ?? '') ? '' : p.provider ?? '', agent: { ...DEFAULTS.agent, ...p.agent }, model: { ...DEFAULTS.model, ...p.model }, settings: sized({ ...DEFAULTS.settings, ...(p.settings && { ratio: undefined, size: undefined }), ...p.settings }) }
 }
 
@@ -90,7 +89,7 @@ function useStore() {
     else document.startViewTransition(apply)
   }, [set])
 
-  useEffect(() => { save('ww.prefs', prefs); document.documentElement.dataset.ww = prefs.theme; document.documentElement.toggleAttribute('data-still', !prefs.motion) }, [prefs])
+  useEffect(() => { save('ww.prefs', prefs); document.documentElement.dataset.ww = prefs.theme }, [prefs])
   useEffect(() => save('ww.creations', creations), [creations])
   // The prompt leaves the box while it is being worked on, but a reload should still find it.
   const draft = prompt || (job && job.stage !== 'done' ? job.req.prompt : '')
@@ -169,8 +168,8 @@ function useStore() {
     if (scanning) { setNotice('Checking local hardware and models. Please wait.'); return false }
     const m = catalog.models.find(x => x.kind === k && x.id === id)
     if (!m || m.workflow === 'unsupported' || (photos && !m.photos)) {
-      setNotice(k === 'llm' && !id ? 'Select an Ollama model first.' : photos ? 'Choose a photo-compatible image model.' : 'Choose an available ' + (k === 'llm' ? 'Ollama' : k) + ' model.')
-      setPage(k === 'llm' ? 'settings' : 'models')
+      setNotice(k === 'llm' && !id ? 'Select an Ollama model first.' : m?.why ? `${m.name} cannot run yet. ${m.why}.` : photos ? 'This model cannot use photos. Remove the photo, or choose HiDream O1.' : 'Choose an available ' + (k === 'llm' ? 'Ollama' : k) + ' model.')
+      if (k === 'llm') { setPage('home'); setMenu('refiner') } else setPage('models')
       return false
     }
     if (!approved.includes(k + ':' + id) && warning(m, device)) { setPending(m); return false }
@@ -201,13 +200,20 @@ function useStore() {
     }
   }
 
-  const make = async (req: Request, refined: string, lyrics?: string, seed = newSeed()) => {
+  /** Size and length always follow Generation Settings as they are now, also for something made or stopped earlier. */
+  const current = (req: Request): Request => {
+    const { ratio, size, resolution, length } = settings
+    return { ...req, settings: { ...req.settings, ratio, size, resolution, length } }
+  }
+  const make = async (asked: Request, refined: string, lyrics?: string, seed = newSeed()) => {
+    const req = current(asked)
+    if (req.kind === 'music') req.settings.language = sungIn(lyrics, req.settings.language)
     if (!ready(req.modelId, req.kind, !!req.photoMode)) return
     const signal = start()
     setPage('home')
     const id = crypto.randomUUID()
     try {
-      setJob(j => ({ stage: 'making', req, id, checked: j?.stage === 'check', progress: { stage: 'waiting', value: 0, max: 0 }, refined, lyrics }))
+      setJob(j => ({ stage: 'making', req, id, checked: j?.stage === 'check' || j?.stage === 'refining', progress: { stage: 'waiting', value: 0, max: 0 }, refined, lyrics }))
       making.current = id
       void follow(id, signal)
       const output = await engine.generate(req, refined, lyrics, seed, id, signal)
@@ -217,13 +223,16 @@ function useStore() {
       setJob({ stage: 'done', creation, fresh: true })
     } catch (e) { failed(req, signal, refined, lyrics)(e) } finally { if (making.current === id) making.current = '' }
   }
-  const refine = async (req: Request, attempt: number) => {
+  const refine = async (asked: Request, attempt: number) => {
+    const req = current(asked)
     if (req.llm === 'local' && !ready(req.provider ?? '', 'llm')) return
     const signal = start()
     setJob({ stage: 'refining', req })
     try {
       const refined = await engine.refine(req, attempt, signal)
-      if (!signal.aborted) setJob({ stage: 'check', req, refined, attempt })
+      if (signal.aborted) return
+      if (settings.check || !ready(req.modelId, req.kind, !!req.photoMode)) setJob({ stage: 'check', req, refined, attempt })
+      else await make(req, refined.parts.map(p => p.text).join('').trim(), refined.lyrics)
     } catch (e) { failed(req, signal)(e) }
   }
   const submit = () => {
@@ -231,14 +240,18 @@ function useStore() {
     if (missing.length) { setBlocked(true); return }
     if (!ready(prefs.model[kind], kind, !!photoMode)) return
     if (settings.refine && prefs.llm === 'local' && !ready(prefs.ollama, 'llm')) return
-    const req: Request = { kind, prompt, llm: prefs.llm, provider: prefs.llm === 'local' ? prefs.ollama : prefs.provider, agentId: prefs.agent[kind], modelId: prefs.model[kind], settings, photoMode, attachments: files }
+    const req: Request = { kind, prompt, llm: prefs.llm, provider: prefs.llm === 'local' ? prefs.ollama : prefs.provider, agentId: prefs.agent[kind], modelId: prefs.model[kind], settings: kind === 'music' ? { ...settings, ...heard(prompt) } : settings, photoMode, attachments: files }
     setPrompt(''); setFiles([])
     if (settings.refine) void refine(req, 0)
-    else void make(req, prompt.trim(), kind === 'music' && settings.sound !== 'music' ? prompt.trim() : undefined)
+    else void make(req, prompt.trim(), kind === 'music' && req.settings.sound !== 'music' ? prompt.trim() : undefined)
   }
 
   /** Goes on from the step that failed. */
-  const retry = ({ req, refined, lyrics }: Extract<Job, { stage: 'failed' }>) => void (refined ? make(req, refined, lyrics) : refine(req, 0))
+  const retry = ({ req: { ...req }, refined, lyrics }: Extract<Job, { stage: 'failed' }>) => {
+    // With the models chosen now, in case the failed one was the reason.
+    Object.assign(req, { modelId: prefs.model[req.kind], llm: prefs.llm, provider: prefs.llm === 'local' ? prefs.ollama : prefs.provider })
+    void (refined ? make(req, refined, lyrics) : refine(req, 0))
+  }
 
   return {
     ...prefs, set, setTheme, setSettings, page, setPage, prompt, setPrompt, files, setFiles, setMode, photoMode, job, creations, notice, setNotice,
@@ -249,18 +262,18 @@ function useStore() {
       const a = AGENTS.find(x => x.id === id)!
       setPrefs(o => ({ ...o, kind: a.kind, agent: { ...o.agent, [a.kind]: id } }))
     },
-    again: (c: Creation, seed?: number) => make({ kind: c.kind, prompt: c.prompt, agentId: c.agentId, modelId: c.modelId, settings: c.settings, attachments: [] }, c.refined, c.lyrics, seed),
+    again: (c: Creation, seed?: number) => make({ kind: c.kind, prompt: c.prompt, agentId: c.agentId, modelId: c.modelId.startsWith('hf:') ? prefs.model.music : c.modelId, settings: c.settings, attachments: [] }, c.refined, c.lyrics, seed),
     /** Puts an earlier creation back into the prompt box to change it. */
     reuse: (c: Creation) => {
       cancel(); setPrompt(c.prompt); setFiles([]); setPage('home')
-      setPrefs(o => ({ ...o, kind: c.kind, settings: sized(c.settings), agent: { ...o.agent, [c.kind]: c.agentId }, model: { ...o.model, [c.kind]: c.modelId } }))
+      setPrefs(o => ({ ...o, kind: c.kind, settings: sized({ ...o.settings, ...c.settings, refine: o.settings.refine, check: o.settings.check }), agent: { ...o.agent, [c.kind]: c.agentId }, model: { ...o.model, [c.kind]: c.modelId.startsWith('hf:') ? 'cloud:' : c.modelId } }))
     },
     open: (c: Creation) => { abort.current?.abort(); putBack(); setJob({ stage: 'done', creation: c }); setPage('home') },
     toggleSaved: (id: string) => setCreations(cs => cs.map(c => (c.id === id ? { ...c, saved: !c.saved } : c))),
     /** Saves the file on this computer and keeps the creation in the library. */
-    saveFile: async (c: Creation) => {
+    saveFile: async (c: Creation, format: Format) => {
       try {
-        const said = await keep(c)
+        const said = await keep(c, format)
         if (!said) return
         setCreations(cs => cs.map(x => (x.id === c.id ? { ...x, saved: true } : x)))
         setNotice(said)

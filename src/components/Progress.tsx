@@ -14,14 +14,14 @@ const thing: Record<Kind, string> = { image: 'Creating image', music: 'Creating 
 function read(job: Job): View | null {
   if (job.stage !== 'refining' && job.stage !== 'check' && job.stage !== 'making') return null
   const cloud = isCloud(job.req.modelId)
-  const first = job.stage !== 'making' || job.checked ? ['Refining prompt', 'Your check'] : []
+  const first = job.stage !== 'making' || job.checked ? ['Refining prompt', ...(job.req.settings.check || job.stage === 'check' ? ['Your check'] : [])] : []
   const steps = [...first, ...(cloud ? ['Creating in the cloud'] : ['Loading model', 'Reading prompt', thing[job.req.kind], 'Finishing']), 'Ready']
   if (job.stage === 'refining') return { steps, at: 0, part: null, note: '' }
   if (job.stage === 'check') return { steps, at: 1, part: null, note: 'Waiting for you' }
   const { stage, value, max } = job.progress
   return {
     steps, at: first.length + Math.max(0, ORDER.indexOf(stage)), part: max ? value / max : null,
-    note: stage === 'waiting' ? cloud ? 'Waiting in line' : 'Waiting to start' : max && !cloud ? `Step ${value} of ${max}` : '',
+    note: stage === 'waiting' ? 'Waiting to start' : max ? `Step ${value} of ${max}` : '',
   }
 }
 

@@ -11,7 +11,7 @@
   },
   "app": {
     "windows": [
-      { "title": "WineWood", "width": 1280, "height": 760, "minWidth": 960, "minHeight": 620, "decorations": false, "fullscreen": true, "center": true }
+      { "title": "WineWood", "width": 1280, "height": 760, "minWidth": 960, "minHeight": 620, "decorations": true, "fullscreen": true, "center": true }
     ],
     "security": {
       "csp": "default-src 'self'; img-src http://127.0.0.1:8000 'self' data: blob:; media-src http://127.0.0.1:8000 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src http://127.0.0.1:8000 ipc: http://ipc.localhost"
