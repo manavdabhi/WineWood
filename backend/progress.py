@@ -31,7 +31,7 @@ def stage_of(class_type):
         return "loading"
     if "TextEncode" in class_type:
         return "reading"
-    if "Sampler" in class_type and "Select" not in class_type:
+    if "Sampler" in class_type and "Select" not in class_type and class_type != "SamplerLCM":
         return "creating"
     if "Decode" in class_type or class_type.startswith("Save"):
         return "finishing"

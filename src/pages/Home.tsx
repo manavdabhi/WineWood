@@ -33,7 +33,7 @@ export function Home() {
         </div>
       )}
       <div className="desk-row" ref={row}>
-        <Composer panel={panel} onPanel={toggle} />
+        <Composer />
         <SettingsPanel open={panel} onToggle={toggle} />
       </div>
     </div>

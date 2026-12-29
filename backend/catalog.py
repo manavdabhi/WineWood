@@ -3,13 +3,12 @@ import asyncio
 import json
 import math
 from pathlib import Path
-import os
 import subprocess
 
 import httpx
 import psutil
 
-from . import sizes
+from . import recipes, sizes
 
 
 def device():
@@ -45,20 +44,35 @@ async def ollama(client, url):
     return result
 
 
-async def checkpoints(client, url):
-    data = await read(client, url+"/object_info/CheckpointLoaderSimple")
-    return data["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0]
+def options(info, name, key):
+    """The files a loader node offers, in the older and the newer way ComfyUI writes them."""
+    try:
+        spec = info[name]["input"]["required"][key]
+        listed = spec[0] if isinstance(spec[0], list) else spec[1]["options"]
+        return [f for f in listed if isinstance(f, str)]
+    except (KeyError, IndexError, TypeError):
+        return []
 
 
-def profile(name):
-    normalized = name.lower().replace("-", "_").replace(".", "_")
-    if name == os.getenv("HIDREAM_CHECKPOINT") or ("hidream_o1" in normalized and "dev" not in normalized):
-        return "hidream", "image", 20
-    if name == os.getenv("ACE_CHECKPOINT") or ("ace_step_1_5" in normalized and "aio" in normalized):
-        return "ace", "music", 8
-    if any(term in normalized for term in ("flux", "hidream", "ace_step", "sd3", "wan2", "z_image")):
-        return "unsupported", "image", None
-    return "sd", "image", None
+async def installed(client, url):
+    """Every model file ComfyUI can load: whole checkpoints, and the parts of split models."""
+    names = ("CheckpointLoaderSimple", "UNETLoader", "CLIPLoader", "VAELoader", "UnetLoaderGGUF", "CLIPLoaderGGUF")
+    replies = await asyncio.gather(*(read(client, f"{url}/object_info/{n}") for n in names), return_exceptions=True)
+    if isinstance(replies[0], Exception):
+        raise replies[0]
+    info = {}
+    for reply in replies:
+        info |= reply if isinstance(reply, dict) else {}
+    both = lambda one, two, key: list(dict.fromkeys(options(info, one, key) + options(info, two, key)))
+    return {"checkpoints": options(info, "CheckpointLoaderSimple", "ckpt_name"), "unet": both("UNETLoader", "UnetLoaderGGUF", "unet_name"),
+            "clip": both("CLIPLoader", "CLIPLoaderGGUF", "clip_name"), "vae": options(info, "VAELoader", "vae_name")}
+
+
+def rows(files):
+    """One entry per file, the ones that can run first. A file in both folders is listed once."""
+    found = [recipes.describe(name, "checkpoints", files) for name in files["checkpoints"]]
+    found += [recipes.describe(name, "unet", files) for name in files["unet"] if name not in files["checkpoints"]]
+    return sorted(found, key=lambda row: row["workflow"] == "unsupported")
 
 
 WORKFLOWS = Path(__file__).with_name("workflows")
@@ -89,20 +103,24 @@ def bind(graph, req):
         for key, value in node["inputs"].items():
             if isinstance(value, str) and value in values:
                 node["inputs"][key] = values[value]
+            # A song's length saved inside the workflow gives way to the one that was chosen.
+            elif (req.kind == "music" and key in ("seconds", "duration") and "Audio" in node.get("class_type", "")
+                  and isinstance(value, (int, float)) and not isinstance(value, bool)):
+                node["inputs"][key] = req.settings.length
     return graph
 
 
 async def discover(local, comfy):
     async with httpx.AsyncClient(trust_env=False) as client:
         tags, files, stats, hardware = await asyncio.gather(
-            ollama(client, local), checkpoints(client, comfy), read(client, comfy+"/system_stats"),
+            ollama(client, local), installed(client, comfy), read(client, comfy+"/system_stats"),
             asyncio.to_thread(device), return_exceptions=True)
     errors = []
     if isinstance(tags, Exception):
         tags = []
         errors.append("Cannot reach Ollama or read its model list.")
-    if not isinstance(files, list):
-        files = []
+    if isinstance(files, Exception):
+        files = dict(checkpoints=[], unet=[], clip=[], vae=[])
         errors.append("Cannot read ComfyUI checkpoints. Check the server and checkpoint loader.")
     if isinstance(hardware, Exception):
         hardware = dict(gpu=None, ram=None, vram=None)
@@ -111,11 +129,7 @@ async def discover(local, comfy):
             if dev.get("type") in ("cuda", "hip") and dev.get("vram_total"):
                 hardware.update(gpu=dev.get("name"), vram=round(dev["vram_total"]/2**30, 1))
                 break
-    for name in files:
-        workflow, kind, memory = profile(name)
-        tags.append(dict(id="comfy:"+name, name=name, kind=kind, memory=memory,
-                         workflow=workflow, photos=workflow=="hidream",
-                         pixels=sizes.AREA["hidream" if workflow == "hidream" else "sd"][1] if kind == "image" else None))
+    tags += rows(files)
     for uid, kind, _, _ in templates():
         tags.append(dict(id=uid, name=uid.split(":", 1)[1], kind=kind, memory=None,
                          workflow="Custom ComfyUI", photos=False, pixels=sizes.AREA["custom"][1]))

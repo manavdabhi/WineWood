@@ -10,7 +10,7 @@ from PIL import Image, ImageOps
 
 MP = 1024 * 1024
 # Workflow: smallest and largest area worth drawing.
-AREA = {"hidream": (MP, 4*MP), "sdxl": (MP, MP), "sd": (MP//3, MP), "custom": (MP//4, 2*MP), "cloud": (MP, MP)}
+AREA = {"hidream": (MP, 4*MP), "sdxl": (MP, MP), "sd": (MP//3, MP), "flow": (MP, 2*MP), "custom": (MP//4, 2*MP), "cloud": (MP, MP)}
 
 
 def wanted(settings):

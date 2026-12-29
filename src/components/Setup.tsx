@@ -81,7 +81,7 @@ export function MissingDialog() {
             <span className="who"><b>{m.id === 'refiner' ? 'Choose a prompt refiner' : `Choose ${m.kind === 'image' ? 'an image' : 'a music'} model`}</b><small>{m.id === 'refiner' ? 'It improves your prompt before the image or music is made' : 'It makes the result'}</small></span>
             <button className="primary" onClick={() => leave(() => app.setMenu(m.id))}>Choose</button></div></li>))}</ul>
         <footer>
-          {missing.some(m => m.id === 'comfy') && kind === 'image' && <button className="link" onClick={() => app.cloudImage('')}>Use cloud images instead</button>}
+          {missing.some(m => m.id === 'comfy') && <button className="link" onClick={() => app.useModel(kind, 'cloud:')}>Use FreeLLMAPI instead</button>}
           {missing.some(m => m.id === 'gateway' || m.id === 'ollama') && app.settings.refine && !(app.model[kind].startsWith('cloud:') && app.llm === 'api') && <button className="link" onClick={() => app.setSettings({ refine: false })}>Skip refining</button>}
           <button className="pill" onClick={() => leave()}>{n ? 'Not now' : 'Close'}</button>
           {!n && <button className="primary" autoFocus onClick={() => leave(app.submit)}><Play size={16} fill="currentColor" />Generate</button>}

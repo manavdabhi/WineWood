@@ -1,23 +1,36 @@
 import { useState } from 'react'
 import { details, warning } from '../lib/models'
 import { looksLikeKey } from '../lib/setup'
+import type { Kind } from '../lib/types'
 import { useApp } from '../store'
 
 const groups = [['llm', 'Ollama · Prompt refinement'], ['image', 'ComfyUI · Images'], ['music', 'ComfyUI · Music']] as const
 
+/** The name of a FreeLLMAPI model, and the button that chooses it. */
+function CloudName({ kind }: { kind: Kind }) {
+  const { model, useModel, setNotice } = useApp(), now = model[kind]
+  const [name, setName] = useState(now.startsWith('cloud:') ? now.slice(6) : ''), id = kind + 'Id'
+  const use = () => {
+    if (looksLikeKey(name)) { setName(''); setNotice('That is a key, not a model name. Keys go in Settings, under Setup.') }
+    else useModel(kind, 'cloud:' + name.trim())
+  }
+  return <div className="line"><label htmlFor={id}>{kind === 'image' ? 'Image' : 'Music'} model name (optional)</label>
+    <input id={id} value={name} placeholder="Auto" onChange={e => setName(e.target.value)} />
+    <button className="pill" onClick={use}>{now === 'cloud:' + name.trim() ? 'Selected' : 'Use cloud'}</button></div>
+}
+
 export function Models() {
-  const { setNotice, catalog, scanning, spec, model, pick, cloudImage, llm, ollama, setPage } = useApp()
-  const [imageId, setImageId] = useState(model.image.startsWith('cloud:') ? model.image.slice(6) : '')
+  const { catalog, scanning, spec, model, pick, llm, ollama, setMenu } = useApp()
   return <div className="inner">
     <div className="title"><div><h1>Models</h1><p>{scanning ? 'Checking hardware and installed models…' : spec}</p></div></div>
     {catalog.errors.map(e => <p role="status" key={e}>{e}</p>)}
     <section className="card block">
       <h2>FreeLLMAPI · Cloud</h2>
-      <div className="line"><span>Prompt refinement</span><button className="pill" onClick={() => setPage('settings')}>Choose in Settings</button></div>
-      <div className="line"><label htmlFor="imageId">Image model name (optional)</label>
-        <input id="imageId" value={imageId} placeholder="Auto" onChange={e => setImageId(e.target.value)} />
-        <button className="pill" onClick={() => { if (looksLikeKey(imageId)) { setImageId(''); setNotice('That is a key, not a model name. Keys go in Settings, under Setup.') } else cloudImage(imageId) }}>{model.image === 'cloud:' + imageId.trim() ? 'Selected' : 'Use cloud'}</button></div>
-      <p>Leave it empty and FreeLLMAPI picks a model for you. Your prompt and photos go to the cloud. Keys do not go here, add them in Settings.</p>
+      <div className="line"><span>Prompt refinement</span><button className="pill" onClick={() => setMenu('refiner')}>Choose</button></div>
+      <CloudName kind="image" />
+      <CloudName kind="music" />
+      <p>Leave a name empty and it stays on Auto. For images, FreeLLMAPI picks the model. For music, WineWood looks for a music model in FreeLLMAPI. Your prompt and photos go to the cloud.</p>
+      <p>Keys do not go here, add them in Settings.</p>
     </section>
     {groups.map(([k, title]) => {
       const rows = catalog.models.filter(m => m.kind === k)

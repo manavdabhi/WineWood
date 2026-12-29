@@ -1,5 +1,5 @@
 import { call, listModels } from './engine'
-import type { Catalog } from './models'
+import { isCloud, type Catalog } from './models'
 import type { Kind } from './types'
 
 /** What the API found on this computer. Missing when the API is off or older than this page. */
@@ -25,7 +25,7 @@ export const askCloud = (signal: AbortSignal): Promise<{ cloud: Cloud; list: str
 export const looksLikeKey = (s: string) => /^(cf[a-z]{2}_|sk-|freellmapi-|hf_|gsk_|AIza|bearer\s)/i.test(s.trim())
 
 /** The API version these screens need. Raise it together with VERSION in backend/fresh.py. */
-const API = 2
+const API = 5
 const outdated = ({ catalog, off }: Known) => !off && (catalog.version ?? 0) < API
 
 export type ServiceId = 'api' | 'ollama' | 'gateway' | 'comfy'
@@ -61,7 +61,7 @@ export function services(known: Known): Record<ServiceId, Service> {
       ],
     },
     gateway: {
-      id: 'gateway', name: 'FreeLLMAPI', does: 'Cloud images and cloud refining', ok: cloud === 'ok',
+      id: 'gateway', name: 'FreeLLMAPI', does: 'Images, music and refining in the cloud', ok: cloud === 'ok',
       now: { ok: 'Connected', empty: 'No provider added yet', badkey: helper?.gateway.key ? 'Key not accepted' : 'Needs its key', closed: helper?.gateway.found ? 'Open, not connected yet' : 'Not running', error: 'Not answering properly', unknown: 'Not checked yet' }[cloud],
       steps: [
         { text: 'Install FreeLLMAPI, open it and leave it open.', done: open, links: [['Microsoft Store', 'https://apps.microsoft.com/detail/9PBN6G8K2B7F'], ['Other downloads', 'https://github.com/tashfeenahmed/freellmapi/releases/latest']] },
@@ -90,7 +90,7 @@ export function missing(known: Known, want: { kind: Kind; refine: boolean; llm: 
     if (!all.ollama.ok) list.push(all.ollama)
     else if (!has('llm', want.ollama)) list.push({ id: 'refiner', kind: want.kind })
   }
-  const cloudModel = want.model.startsWith('cloud:')
+  const cloudModel = isCloud(want.model)
   if (cloudBad && (cloudModel || (want.refine && want.llm === 'api'))) list.push(all.gateway)
   if (!cloudModel && !has(want.kind, want.model)) {
     if (known.catalog.models.some(m => m.kind === want.kind && m.workflow !== 'unsupported')) list.push({ id: 'model', kind: want.kind })

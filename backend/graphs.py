@@ -1,7 +1,7 @@
 """ComfyUI API graphs based on Comfy-Org/workflow_templates
-image_hidream_o1 and audio_ace_step_1_5_checkpoint.
+image_hidream_o1 and image_hidream_o1_dev. The other models are in recipes.py.
 """
-import os
+import re
 
 from . import sizes
 
@@ -16,23 +16,24 @@ def node(name, **inputs):
     return {"class_type": name, "inputs": inputs}
 
 
-def image_graph(job, photos):
+def image_graph(job, photos, checkpoint):
     width, height = sizes.drawn(sizes.wanted(job.settings), "hidream", 32)
-    steps = {"Draft": 16, "Standard": 28, "High": 40}[job.settings.quality]
+    dev = "dev" in checkpoint.lower()
+    steps = {"Draft": 16, "Standard": 28, "High": 40}[job.settings.quality] if not dev else 28
     graph = {
-        "1": node("CheckpointLoaderSimple", ckpt_name=os.getenv("HIDREAM_CHECKPOINT", "hidream_o1_image_bf16.safetensors")),
+        "1": node("CheckpointLoaderSimple", ckpt_name=checkpoint),
         "2": node("CLIPTextEncode", clip=["1", 1], text=job.refined),
         "3": node("CLIPTextEncode", clip=["1", 1], text=""),
-        "4": node("ModelNoiseScale", model=["1", 0], noise_scale=8.0),
+        "4": node("ModelNoiseScale", model=["1", 0], noise_scale=7.6 if dev else 8.0),
         "5": node("EmptyHiDreamO1LatentImage", width=width, height=height, batch_size=1),
         "6": node("BasicScheduler", model=["4", 0], scheduler="normal", steps=steps, denoise=1.0),
-        "7": node("KSamplerSelect", sampler_name="dpmpp_2m_sde_gpu"),
+        "7": node("SamplerLCM", s_noise=1., s_noise_end=1., noise_clip_std=2.5) if dev else node("KSamplerSelect", sampler_name="dpmpp_2m_sde_gpu"),
         "8": node("SamplerCustom", model=["4", 0], positive=["2", 0], negative=["3", 0],
                   sampler=["7", 0], sigmas=["6", 0], latent_image=["5", 0],
-                  add_noise=True, noise_seed=job.seed, cfg=5.0),
+                  add_noise=True, noise_seed=job.seed, cfg=1. if dev else 5.),
         "9": node("VAEDecode", samples=["8", 0], vae=["1", 2]),
     }
-    if job.settings.enhance:
+    if job.settings.enhance and not dev:
         graph["10"] = node("HiDreamO1PatchSeamSmoothing", model=["4", 0], start_percent=.8,
                            end_percent=1., pattern="single_shift", passes="ramp_2_4", blend="median", strength=1.)
         graph["8"]["inputs"]["model"] = ["10", 0]
@@ -51,30 +52,19 @@ def image_graph(job, photos):
     return graph
 
 
-def music_graph(job):
-    s = job.settings
-    mode = {"music": "instrumental", "voice": "a cappella, isolated vocals", "both": "vocals and instruments"}
-    return {
-        "1": node("CheckpointLoaderSimple", ckpt_name=os.getenv("ACE_CHECKPOINT", "ace_step_1.5_turbo_aio.safetensors")),
-        "2": node("TextEncodeAceStepAudio1.5", clip=["1", 1], tags=f"{job.refined}, {mode[s.sound]}",
-                  lyrics="[Instrumental]" if s.sound == "music" else job.lyrics or "",
-                  seed=job.seed, bpm=120, duration=s.length, timesignature="4",
-                  language=LANG.get(s.language.replace(" ", "_"), "unknown"), keyscale="C major",
-                  generate_audio_codes=True, cfg_scale=2., temperature=.85, top_p=.9, top_k=0, min_p=0.),
-        "3": node("ConditioningZeroOut", conditioning=["2", 0]),
-        "4": node("EmptyAceStep1.5LatentAudio", seconds=s.length, batch_size=1),
-        "5": node("ModelSamplingAuraFlow", model=["1", 0], shift=3.),
-        "6": node("KSampler", model=["5", 0], seed=job.seed, steps=8, cfg=1., sampler_name="euler",
-                  scheduler="simple", positive=["2", 0], negative=["3", 0], latent_image=["4", 0], denoise=1.),
-        "7": node("VAEDecodeAudio", samples=["6", 0], vae=["1", 2]),
-        "13": node("SaveAudio", audio=["7", 0], filename_prefix="WineWood"),
-    }
+MODE = {"music": "instrumental", "voice": "a cappella, isolated vocals", "both": "vocals and instruments"}
+
+
+def language(name):
+    return LANG.get(name.replace(" ", "_"), "unknown")
 
 
 def sd_graph(job, checkpoint):
     """Standard single-file SD 1.x / SDXL text-to-image workflow."""
     size, family = sizes.wanted(job.settings), sizes.family(checkpoint)
     steps = {"Draft": 12, "Standard": 24, "High": 36}[job.settings.quality]
+    quick = re.search(r"turbo|lightning|hyper|lcm|dmd", checkpoint.lower())  # taught to finish in a few steps
+    steps = 8 if quick else steps
     full = sizes.drawn(size, family)
     # SD 1.x repeats the subject when it starts large, so it lays the picture out small first.
     first = sizes.scale(size, sizes.AREA["sd"][0], 64) if family == "sd" else full
@@ -84,7 +74,7 @@ def sd_graph(job, checkpoint):
         "3": node("CLIPTextEncode", clip=["1", 1], text=""),
         "4": node("EmptyLatentImage", width=first[0], height=first[1], batch_size=1),
         "5": node("KSampler", model=["1", 0], seed=job.seed, steps=steps,
-                  cfg=6., sampler_name="euler", scheduler="normal", positive=["2", 0],
+                  cfg=1.5 if quick else 6., sampler_name="euler", scheduler="sgm_uniform" if quick else "normal", positive=["2", 0],
                   negative=["3", 0], latent_image=["4", 0], denoise=1.),
         "6": node("VAEDecode", samples=["5", 0], vae=["1", 2]),
         "13": node("SaveImage", images=["6", 0], filename_prefix="WineWood"),

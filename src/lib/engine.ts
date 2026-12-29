@@ -37,15 +37,13 @@ export const engine = {
   async refine({ attachments, ...req }: Request, attempt: number, signal: AbortSignal) {
     const docs = attachments.filter(f => f.type === 'document')
     let context = ''
-    if (req.settings.rag) {
-      for (const doc of docs) {
-        if (!doc.file || !/\.(txt|md)$/i.test(doc.name)) throw new Error('Attach a TXT or Markdown document.')
-        if (doc.file.size > 128000) throw new Error('Document too large')
-        context += '\n' + await doc.file.text()
-        if (context.length > 32000) throw new Error('Use up to 32,000 characters of document text.')
-      }
+    for (const doc of docs) {
+      if (!doc.file || !/\.(txt|md)$/i.test(doc.name)) throw new Error('Attach a TXT or Markdown document.')
+      if (doc.file.size > 128000) throw new Error('Document too large')
+      context += '\n' + await doc.file.text()
+      if (context.length > 32000) throw new Error('Use up to 32,000 characters of document text.')
     }
-    return call<Refined>('/refine', signal, { ...req, attempt, context })
+    return call<Refined>('/refine', signal, { ...req, settings: { ...req.settings, rag: true }, attempt, context })
   },
 
   async generate({ attachments, ...req }: Request, refined: string, lyrics: string | undefined, seed: number, jobId: string, signal: AbortSignal) {

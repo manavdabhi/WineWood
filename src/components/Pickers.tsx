@@ -64,7 +64,7 @@ export function RefinerPicker() {
 }
 
 export function ModelPicker() {
-  const { kind, model, pick, catalog, scanning, setPage, photoMode, cloudImage, cloud } = useApp()
+  const { kind, model, pick, catalog, scanning, setPage, photoMode, useModel, cloud } = useApp()
   const { open, setOpen, ref, shown, menu } = usePopover()
   useAsked('model', setOpen)
   const local = catalog.models.filter(m => m.kind === kind), now = model[kind], web = now.startsWith('cloud:')
@@ -76,12 +76,12 @@ export function ModelPicker() {
       </button>
       {shown && <div {...menu} className={menu.className + ' models-menu'} role="dialog" aria-label="Choose model">
         <h3>On this computer, with ComfyUI</h3>
-        {local.map(m => <Row key={m.id} on={m.id === now} name={m.name} note={details(m)} disabled={m.workflow === 'unsupported' || (!!photoMode && !m.photos)} onPick={() => { pick(m); done() }} />)}
+        {local.map(m => <Row key={m.id} on={m.id === now} name={m.name} note={photoMode && !m.photos && m.workflow !== 'unsupported' ? 'Cannot use photos. Remove the photo to choose it' : details(m)} disabled={m.workflow === 'unsupported' || (!!photoMode && !m.photos)} onPick={() => { pick(m); done() }} />)}
         {!local.length && (scanning ? <p className="none">Looking for models…</p> : <SetUp text={`No ${kind} models found`} onGo={setUp} />)}
-        {kind === 'image' && <><h3>In the cloud, with FreeLLMAPI</h3>
-          <Row on={web && now === 'cloud:'} name="Auto" note="Sends your prompt and photos to the cloud" onPick={() => { cloudImage(''); done() }} />
-          {web && now !== 'cloud:' && <Row on name={now.slice(6)} note="The one you named in Models" onPick={done} />}
-          {cloud !== 'ok' && cloud !== 'unknown' && <SetUp text="Not connected yet" onGo={setUp} />}</>}
+        <h3>In the cloud, with FreeLLMAPI</h3>
+        <Row on={now === 'cloud:'} name="Auto" note={kind === 'image' ? 'Sends your prompt and photos to the cloud' : 'Uses a music model in FreeLLMAPI'} onPick={() => { useModel(kind, 'cloud:'); done() }} />
+        {web && now !== 'cloud:' && <Row on name={now.slice(6)} note="The one you named in Models" onPick={done} />}
+        {cloud !== 'ok' && cloud !== 'unknown' && <SetUp text="Not connected yet" onGo={setUp} />}
         <button className="link" onClick={() => { done(); setPage('models') }}>All models</button>
       </div>}
     </div>

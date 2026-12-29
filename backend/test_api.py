@@ -7,12 +7,12 @@ from PIL import Image
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 from fastapi.testclient import TestClient
 
-from . import main
+from . import formats, main
 
 
 def png(width, height):
@@ -48,12 +48,14 @@ class Pipeline(unittest.TestCase):
             return httpx.Response(200, json={"devices":[{"type":"cuda","vram_total":6*2**30}]})
         if path == "/v1/images/generations":
             sent = json.loads(request.content)
-            size, model = sent["size"], sent.get("model", "auto")
+            size, model = sent.get("size"), sent.get("model", "auto")
             self.asked = getattr(self, "asked", []) + [(model.split("/")[-1], size)]
             if model in main.SHAPED and model not in getattr(self, "shaped", []):
                 return httpx.Response(400, json={"error": {"message": "Unknown image model"}})
-            if getattr(self, "squares_only", False) and size != "1024x1024":
+            if getattr(self, "squares_only", False) and size:
                 return httpx.Response(400, json={"error": "size"})
+            if getattr(self, "refusal", None):
+                return httpx.Response(self.refusal[0], json={"error": {"message": self.refusal[1]}})
             made = tuple(map(int, size.split("x"))) if model in main.SHAPED else (1024, 1024)
             return httpx.Response(200, json={"data":[{"b64_json":base64.b64encode(png(*made)).decode()}]})
         if path in ("/api/chat", "/api/generate"):
@@ -186,7 +188,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(self.picture(modelId="cloud:art", **shape(2560, 1440)), (2560, 1440))
         self.squares_only = True
         self.assertEqual(self.picture(modelId="cloud:art", **shape(2560, 1440)), (2560, 1440))
-        self.assertEqual(self.asked, [("art", "1344x768"), ("art", "1344x768"), ("art", "1024x1024")])
+        self.assertEqual(self.asked, [("art", "1344x768"), ("art", "1344x768"), ("art", None)])
         for bad in ["100 × 100", "9999 × 9999", "wide"]:
             r = self.client.post("/api/generate", json=dict(self.req, refined="a", seed=1, settings={"resolution": bad}))
             self.assertEqual(r.status_code, 422)
@@ -205,6 +207,81 @@ class Pipeline(unittest.TestCase):
         self.asked = []
         self.assertEqual(self.picture(modelId="cloud:", settings={"resolution": "1080 × 1080"}), (1080, 1080))
         self.assertEqual(self.asked, [("auto", "1024x1024")])
+
+    def test_cloud_says_why_it_failed(self):
+        for status, said, words, tries in [
+                (400, "All image providers failed (last: Input prompt contains NSFW content).", "safety filter", 2),
+                (429, "you have used up your daily free allocation of 10,000 neurons", "free limit", 1),
+                (400, "aihorde requires one 512x512 image account 0123456789abcdef0123456789abcdef", "could not do this", 2),
+                (502, "All image providers failed (no usable keys).", "Keys page", 2)]:
+            self.refusal, self.asked = (status, said), []
+            r = self.client.post("/api/generate", json=dict(self.req, modelId="cloud:", refined="city", seed=8))
+            self.assertEqual(r.status_code, 502)
+            self.assertIn(words, r.json()["detail"])
+            self.assertIn(said[:20], r.json()["detail"])
+            self.assertNotIn("0123456789abcdef", r.text)
+            self.assertEqual(len(self.asked), tries)
+
+    def test_music_through_the_gateway(self):
+        req = dict(kind="music", modelId="cloud:", prompt="song", refined="soft song", lyrics="la", seed=5, settings={"length": 30})
+        def reply(request):
+            path = request.url.path.removeprefix("/v1")
+            if path == "/models":
+                return httpx.Response(200, json={"data": [{"id": "auto"}, {"id": "gpt"}, {"id": "acme/my-music"}]})
+            body = json.loads(request.content)
+            self.sent.append((path, body))
+            if body.get("model") in self.good or path in self.good:
+                return httpx.Response(200, content=b"ID3tune")
+            return httpx.Response(self.status, json={"error": {"message": "Unknown audio model"}})
+        self.handler = reply
+        def go(good, status=400, **more):
+            self.good, self.status, self.sent = good, status, []
+            return self.client.post("/api/generate", json=req | more)
+        r = go(["acme/my-music"])
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.client.get(r.json()["mediaUrl"]).headers["content-type"], "audio/mpeg")
+        self.assertEqual(go(["facebook/musicgen-small"]).status_code, 200)
+        self.assertEqual(go(["/music/generations"]).status_code, 200)
+        self.assertEqual(self.sent[0][1]["duration"], 30)
+        r = go([])
+        self.assertEqual(r.status_code, 502)
+        self.assertIn("no music model", r.text)
+        self.assertTrue(all(b.get("model") for p, b in self.sent if p == "/audio/speech"), "speech must never be left to choose")
+        self.assertIn("free limit", go([], 429).text)
+        r = go(["mine"], modelId="cloud:mine")
+        self.assertEqual([b["model"] for _, b in self.sent], ["mine"])
+        self.assertIn("Unknown audio model", go([], modelId="cloud:mine").text)
+
+    def test_length_and_formats(self):
+        def flac(seconds, rate=44100):
+            out = io.BytesIO()
+            formats.soundfile.write(out, formats.numpy.full((seconds * rate, 2), .5, "float32"), rate, format="FLAC")
+            return out.getvalue()
+        length = lambda data: formats.soundfile.info(io.BytesIO(data)).duration
+        self.assertEqual(length(formats.fit(flac(9), 3)), 3)
+        short = flac(3)
+        self.assertIs(formats.fit(short, 3), short)
+        self.assertEqual(formats.fit(b"fLaCbroken", 3), b"fLaCbroken")
+        song, picture = "0" * 8 + "-0000-4000-8000-" + "1" * 12, "0" * 8 + "-0000-4000-8000-" + "2" * 12
+        (Path(self.temp.name)/f"{song}.flac").write_bytes(short)
+        (Path(self.temp.name)/f"{picture}.png").write_bytes(png(64, 48))
+        get = lambda uid, kind: self.client.get(f"/api/media/{uid}", params={"format": kind})
+        for kind in ("mp3", "wav", "flac"):
+            r = get(song, kind)
+            self.assertEqual(r.headers["content-type"], formats.MIME["." + kind])
+            self.assertEqual(formats.suffix(r.content), "." + kind)
+            self.assertAlmostEqual(length(r.content), 3, delta=.1)
+        for kind, name in (("png", "PNG"), ("jpg", "JPEG"), ("webp", "WEBP")):
+            with Image.open(io.BytesIO(get(picture, kind).content)) as image:
+                self.assertEqual((image.format, image.size), (name, (64, 48)))
+        self.assertEqual(get(song, "jpg").status_code, 422)
+        self.assertEqual(get(picture, "mp3").status_code, 422)
+        self.assertEqual(get(song, "exe").status_code, 422)
+        graph = {"1": {"class_type": "EmptyAceStep1.5LatentAudio", "inputs": {"seconds": 180}},
+                 "2": {"class_type": "TextEncodeAceStepAudio1.5", "inputs": {"duration": 180.0, "tags": "$prompt", "bpm": 120}}}
+        req = main.Generation(kind="music", modelId="workflow:x", prompt="a", refined="b", seed=1, settings={"length": 60})
+        main.catalog.bind(graph, req)
+        self.assertEqual((graph["1"]["inputs"]["seconds"], graph["2"]["inputs"]), (60, {"duration": 60, "tags": "b", "bpm": 120}))
 
     def test_updated_files_end_the_api(self):
         fresh, ended = main.fresh, []
@@ -259,6 +336,63 @@ class Pipeline(unittest.TestCase):
             self.assertNotIn("FASTLLM_KEY", env.read_text())
             r = self.client.post("/api/setup", json={"key": "freellmapi-good"}, headers={"Origin": "http://evil.example"})
             self.assertEqual(r.status_code, 403)
+
+    def test_every_installed_model_can_run(self):
+        """Installing a music model must not take the image ones away, whole or in parts."""
+        shelf = {"CheckpointLoaderSimple": ("ckpt_name", ["flux1-dev-fp8.safetensors", "ace_step_1.5_turbo.safetensors", "sd_xl_base_1.0.safetensors", "wan2.2_t2v.safetensors"]),
+                 "UNETLoader": ("unet_name", ["z_image_turbo_bf16.safetensors", "acestep_v1.5_turbo.safetensors", "qwen_image_fp8.safetensors"]),
+                 "CLIPLoader": ("clip_name", ["qwen_0.6b_ace15.safetensors", "qwen_1.7b_ace15.safetensors", "qwen_3_4b.safetensors", "umt5_xxl.safetensors"]),
+                 "VAELoader": ("vae_name", ["ace_1.5_vae.safetensors", "ae.safetensors"])}
+        graphs, lacks = [], set()
+        async def comfy(client, url):
+            name = url.rsplit("/", 1)[-1]
+            if name == "system_stats":
+                return {}
+            if name in lacks:
+                return {}
+            key, files = shelf.get(name, ("", []))
+            spec = {key: ["COMBO", {"options": files}]} if name == "VAELoader" else {key: [files]}
+            if name == "ModelSamplingAuraFlow":
+                spec = {"model": ["MODEL"], "sampling": ["COMBO", {"default": "flow"}]}
+            return {name: {"input": {"required": spec}}}
+        def handler(request):
+            if request.url.path == "/prompt":
+                graphs.append(json.loads(request.content)["prompt"])
+                return httpx.Response(400, json={"error": {"message": "x"}, "node_errors": {"1": {"class_type": "KSampler", "errors": [{"message": "Value not in list", "details": "sampler_name"}]}}})
+            return httpx.Response(200, json={"models": []})
+        self.handler = handler
+        client = httpx.AsyncClient()
+        async def one(uid, kind):
+            req = main.Generation(**self.req | dict(kind=kind, modelId=uid), refined="a", seed=1)
+            request = MagicMock()
+            request.is_disconnected = AsyncMock(return_value=False)
+            with self.assertRaises(main.HTTPException) as caught:
+                await main.render(client, req, request)
+            return caught.exception.detail
+        with patch.object(main.catalog, "read", comfy):
+            files = asyncio.run(main.catalog.installed(client, "http://x"))
+            rows = {r["name"]: r for r in main.catalog.rows(files)}
+            self.assertEqual({n for n, r in rows.items() if r["workflow"] != "unsupported" and r["kind"] == "image"},
+                             {"flux1-dev-fp8.safetensors", "sd_xl_base_1.0.safetensors", "z_image_turbo_bf16.safetensors"})
+            self.assertEqual({n for n, r in rows.items() if r["workflow"] != "unsupported" and r["kind"] == "music"},
+                             {"ace_step_1.5_turbo.safetensors", "acestep_v1.5_turbo.safetensors"})
+            self.assertIn("videos", rows["wan2.2_t2v.safetensors"]["why"])
+            self.assertIn("vae/qwen_image_vae.safetensors", rows["qwen_image_fp8.safetensors"]["why"])
+            for row in rows.values():
+                if row["workflow"] == "unsupported":
+                    self.assertIn("cannot run yet", asyncio.run(one(row["id"], row["kind"])))
+                    continue
+                self.assertIn("Value not in list: sampler_name", asyncio.run(one(row["id"], row["kind"])))
+                graph = graphs.pop()
+                for node in graph.values():  # every wire leads to a node that is there
+                    self.assertTrue(all(v[0] in graph for v in node["inputs"].values() if isinstance(v, list)))
+                self.assertIn(row["name"], [v for v in graph["1"]["inputs"].values()])
+                if "z_image" in row["name"]:
+                    self.assertEqual(graph["30"]["inputs"], {"clip_name": "qwen_3_4b.safetensors", "type": "lumina2"})
+                    self.assertEqual(graph["4"]["inputs"]["sampling"], "flow")
+            lacks.add("ModelSamplingAuraFlow")
+            self.assertIn("Update ComfyUI", asyncio.run(one("unet:z_image_turbo_bf16.safetensors", "image")))
+        self.assertIn("ran out of memory", main.broke({"status": {"messages": [["execution_error", {"exception_message": "Allocation on device"}]]}}))
 
     def test_progress(self):
         graph = {"1": {"class_type": "CheckpointLoaderSimple"}, "2": {"class_type": "CLIPTextEncode"},

@@ -5,7 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent
 # Raise this together with API in src/lib/setup.ts whenever the interface needs something new from the API.
-VERSION = 2
+VERSION = 5
 AGAIN = 75  # start.cmd starts the API again when it ends with this code.
 busy = 0
 

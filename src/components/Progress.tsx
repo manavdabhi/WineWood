@@ -1,5 +1,6 @@
 import { Check, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { isCloud } from '../lib/models'
 import type { Kind } from '../lib/types'
 import { useApp, type Job } from '../store'
 import { usePresence } from './usePresence'
@@ -12,8 +13,8 @@ const thing: Record<Kind, string> = { image: 'Creating image', music: 'Creating 
 /** Where a running job stands. `part` is how far through the current step it is, when that is really known. */
 function read(job: Job): View | null {
   if (job.stage !== 'refining' && job.stage !== 'check' && job.stage !== 'making') return null
-  const cloud = job.req.modelId.startsWith('cloud:')
-  const first = job.stage !== 'making' || job.checked ? ['Refining prompt', 'Your check'] : []
+  const cloud = isCloud(job.req.modelId)
+  const first = job.stage !== 'making' || job.checked ? ['Refining prompt', ...(job.req.settings.check || job.stage === 'check' ? ['Your check'] : [])] : []
   const steps = [...first, ...(cloud ? ['Creating in the cloud'] : ['Loading model', 'Reading prompt', thing[job.req.kind], 'Finishing']), 'Ready']
   if (job.stage === 'refining') return { steps, at: 0, part: null, note: '' }
   if (job.stage === 'check') return { steps, at: 1, part: null, note: 'Waiting for you' }
