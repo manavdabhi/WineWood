@@ -45,7 +45,7 @@ export function RefinerPicker() {
   const done = () => setOpen(false), setUp = () => { done(); setPage('settings') }
   const web = (id: string) => { set({ llm: 'api', provider: id }); setSettings({ refine: true }); done() }
   return (
-    <div className="picker" ref={ref}>
+    <div className="picker refiner" ref={ref}>
       <button className="pill" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)} title="Choose who refines your prompt">
         <WandSparkles size={16} /><span><em>Refiner</em>{!settings.refine ? 'Off' : here ? ollama || 'Choose refiner' : provider || 'Cloud'}</span><ChevronDown size={14} className="turn" />
       </button>

@@ -15,6 +15,12 @@ from fastapi.testclient import TestClient
 from . import main
 
 
+def png(width, height):
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), "red").save(buf, "PNG")
+    return buf.getvalue()
+
+
 class Pipeline(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -42,9 +48,10 @@ class Pipeline(unittest.TestCase):
             return httpx.Response(200, json={"devices":[{"type":"cuda","vram_total":6*2**30}]})
         if path == "/v1/images/generations":
             self.assertEqual(json.loads(request.content)["model"], "art")
-            buf = io.BytesIO()
-            Image.new("RGB", (2,2)).save(buf, "PNG")
-            return httpx.Response(200, json={"data":[{"b64_json":base64.b64encode(buf.getvalue()).decode()}]})
+            self.asked = getattr(self, "asked", []) + [json.loads(request.content)["size"]]
+            if getattr(self, "squares_only", False) and self.asked[-1] != "1024x1024":
+                return httpx.Response(400, json={"error": "size"})
+            return httpx.Response(200, json={"data":[{"b64_json":base64.b64encode(png(1024, 1024)).decode()}]})
         if path in ("/api/chat", "/api/generate"):
             self.assertEqual(json.loads(request.content)["model"], getattr(self, "selected", main.MODEL))
         if path == "/v1/models":
@@ -66,7 +73,7 @@ class Pipeline(unittest.TestCase):
             item = {"filename": "output", "subfolder": "", "type": "output"}
             return httpx.Response(200, json={"pid": {"outputs": {"13": {key: [item]}}}})
         if path == "/view":
-            return httpx.Response(200, content=b"\x89PNG\r\n\x1a\n" if self.image else b"fLaC")
+            return httpx.Response(200, content=png(*getattr(self, "made", (64, 64))) if self.image else b"fLaC")
         self.assertIn(path, ["/api/generate", "/free", "/queue", "/interrupt"])
         return httpx.Response(200, json={})
 
@@ -141,6 +148,43 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(r.status_code, 200)
             self.assertEqual(self.graph["22"]["inputs"]["text"], "edited")
             r = self.client.post("/api/generate", json=dict(self.req, modelId="workflow:../other", refined="edited", seed=8))
+            self.assertEqual(r.status_code, 422)
+
+    def picture(self, **changes):
+        r = self.client.post("/api/generate", json=dict(self.req, refined="city", seed=8) | changes)
+        self.assertEqual(r.status_code, 200, r.text)
+        return Image.open(io.BytesIO(self.client.get(r.json()["mediaUrl"]).content)).size
+
+    def test_sizes(self):
+        shape = lambda w, h: {"settings": {"resolution": f"{w} × {h}"}}
+        node = lambda key: (self.graph[key]["inputs"]["width"], self.graph[key]["inputs"]["height"])
+        # HiDream draws up to four megapixels, larger is enlarged.
+        self.assertEqual(self.picture(**shape(1920, 1080)), (1920, 1080))
+        self.assertEqual(node("5"), (1920, 1088))
+        self.assertEqual(self.picture(**shape(3840, 2160)), (3840, 2160))
+        self.assertLess(node("5")[0] * node("5")[1], 4.3e6)
+        # SD 1.x starts small and is drawn again larger, SDXL starts at a megapixel.
+        sd = dict(modelId="comfy:custom.safetensors")
+        self.assertEqual(self.picture(**sd, **shape(1080, 1920)), (1080, 1920))
+        self.assertLess(max(node("4")), 850)
+        self.assertEqual(node("7"), (768, 1344))
+        self.assertEqual(self.graph["6"]["inputs"]["samples"], ["8", 0])
+        self.assertEqual(self.picture(**sd, **shape(480, 480)), (480, 480))
+        self.assertNotIn("7", self.graph)
+        xl = main.sd_graph(main.Generation(**self.req, refined="a", seed=1, **shape(3840, 2160)), "sd_xl_base.safetensors")
+        self.assertEqual((xl["4"]["inputs"]["width"], xl["4"]["inputs"]["height"]), (1344, 768))
+        self.assertNotIn("7", xl)
+        # Both passes fill one progress bar.
+        self.picture(**sd, **shape(1080, 1920))
+        main.progress.follow("two", self.graph, {"type": "progress", "data": {"node": "8", "value": 9, "max": 18}})
+        self.assertEqual(main.progress.JOBS["two"], {"stage": "creating", "value": 45, "max": 54})
+        # Cloud: the shape at one megapixel, or a square when the provider makes nothing else.
+        self.assertEqual(self.picture(modelId="cloud:art", **shape(2560, 1440)), (2560, 1440))
+        self.squares_only = True
+        self.assertEqual(self.picture(modelId="cloud:art", **shape(2560, 1440)), (2560, 1440))
+        self.assertEqual(self.asked, ["1344x768", "1344x768", "1024x1024"])
+        for bad in ["100 × 100", "9999 × 9999", "wide"]:
+            r = self.client.post("/api/generate", json=dict(self.req, refined="a", seed=1, settings={"resolution": bad}))
             self.assertEqual(r.status_code, 422)
 
     def test_setup(self):

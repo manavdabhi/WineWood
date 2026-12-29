@@ -6,6 +6,7 @@ import { engine, jobProgress, localModels } from './lib/engine'
 import { keep } from './lib/keep'
 import { warning, details, type Catalog, type Model } from './lib/models'
 import { newSeed } from './lib/rng'
+import { sized } from './lib/sizes'
 import { askCloud, askHelper, looksLikeKey, missing as findMissing, type Cloud, type Helper } from './lib/setup'
 import type { Attachment, Creation, Kind, PhotoMode, Progress, Refined, Request, Settings, Theme } from './lib/types'
 
@@ -35,7 +36,7 @@ const DEFAULTS: Prefs = {
   theme: 'light', kind: 'image',
   agent: { image: 'travel', music: 'romantic' },
   model: { image: '', music: '' },
-  settings: { resolution: '1024 × 1024', quality: 'High', sound: 'both', language: 'English', length: 180, rag: true, refine: true, enhance: false },
+  settings: { resolution: '1080 × 1080', ratio: '1:1', size: '1080p', sound: 'both', language: 'English', length: 180, rag: true, refine: true, enhance: false },
   llm: 'api', provider: '', ollama: '', motion: true,
 }
 
@@ -51,7 +52,7 @@ function loadPrefs(): Prefs {
   const p = load<Partial<Prefs>>('ww.prefs', {})
   // A key pasted where the cloud model's name goes is not kept.
   if (p.model?.image && looksLikeKey(p.model.image.replace(/^cloud:/, ''))) p.model.image = 'cloud:'
-  return { ...DEFAULTS, ...p, provider: ['Claude', 'GPT', 'Gemini', 'Other'].includes(p.provider ?? '') ? '' : p.provider ?? '', agent: { ...DEFAULTS.agent, ...p.agent }, model: { ...DEFAULTS.model, ...p.model }, settings: { ...DEFAULTS.settings, ...p.settings } }
+  return { ...DEFAULTS, ...p, provider: ['Claude', 'GPT', 'Gemini', 'Other'].includes(p.provider ?? '') ? '' : p.provider ?? '', agent: { ...DEFAULTS.agent, ...p.agent }, model: { ...DEFAULTS.model, ...p.model }, settings: sized({ ...DEFAULTS.settings, ...(p.settings && { ratio: undefined, size: undefined }), ...p.settings }) }
 }
 
 function useStore() {
@@ -78,7 +79,7 @@ function useStore() {
   const abort = useRef<AbortController | null>(null)
 
   const set = useCallback((p: Partial<Prefs>) => setPrefs(o => ({ ...o, ...p })), [])
-  const setSettings = useCallback((s: Partial<Settings>) => setPrefs(o => ({ ...o, settings: { ...o.settings, ...s } })), [])
+  const setSettings = useCallback((s: Partial<Settings>) => setPrefs(o => ({ ...o, settings: sized({ ...o.settings, ...s }) })), [])
 
   /** Cross-fades the whole window between light and dark where the browser can. */
   const setTheme = useCallback((theme: Theme) => {
@@ -250,7 +251,7 @@ function useStore() {
     /** Puts an earlier creation back into the prompt box to change it. */
     reuse: (c: Creation) => {
       cancel(); setPrompt(c.prompt); setFiles([]); setPage('home')
-      setPrefs(o => ({ ...o, kind: c.kind, settings: c.settings, agent: { ...o.agent, [c.kind]: c.agentId }, model: { ...o.model, [c.kind]: c.modelId } }))
+      setPrefs(o => ({ ...o, kind: c.kind, settings: sized(c.settings), agent: { ...o.agent, [c.kind]: c.agentId }, model: { ...o.model, [c.kind]: c.modelId } }))
     },
     open: (c: Creation) => { abort.current?.abort(); putBack(); setJob({ stage: 'done', creation: c }); setPage('home') },
     toggleSaved: (id: string) => setCreations(cs => cs.map(c => (c.id === id ? { ...c, saved: !c.saved } : c))),

@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import io
+import json
 import os
 from pathlib import Path
 from typing import Literal
@@ -14,11 +15,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.concurrency import run_in_threadpool
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import catalog, progress, setup
+from . import catalog, progress, setup, sizes
 from .graphs import image_graph, music_graph, sd_graph
 
 ROOT = Path(__file__).resolve().parent
@@ -56,7 +57,7 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1
 
 
 class Settings(BaseModel):
-    resolution: Literal["1024 × 1024", "1280 × 720", "720 × 1280", "1536 × 1024", "1024 × 1536", "2048 × 2048"] = "1024 × 1024"
+    resolution: str = Field(default="1024 × 1024", pattern=r"^[0-9]{3,4} × [0-9]{3,4}$")
     quality: Literal["Draft", "Standard", "High"] = "High"
     sound: Literal["both", "music", "voice"] = "both"
     language: str = Field(default="English", max_length=40)
@@ -64,6 +65,14 @@ class Settings(BaseModel):
     enhance: bool = False
     rag: bool = True
     refine: bool = True
+
+    @field_validator("resolution")
+    @classmethod
+    def sensible(cls, value):
+        width, height = map(int, value.split(" × "))
+        if min(width, height) < 256 or width * height > 12_000_000:
+            raise ValueError("Choose a size from 256 pixels up to 12 megapixels")
+        return value
 
 
 class Input(BaseModel):
@@ -287,12 +296,14 @@ async def render(client, req, request):
         data = await run_in_threadpool(photo_bytes, encoded)
         uploaded = await post(client, COMFY+"/upload/image", files={"image": (uuid4().hex+".png", data, "image/png")})
         photos.append(uploaded.json()["name"])
-    image = req.kind == "image"
+    image, size = req.kind == "image", sizes.wanted(req.settings)
     if req.modelId.startswith("workflow:"):
         template = next((t for t in catalog.templates() if t[0] == req.modelId and t[1] == req.kind), None)
         if not template or req.photos:
             raise HTTPException(422, "Workflow missing or incompatible with this request")
         _, _, graph, output = template
+        if '"$width"' not in json.dumps(graph):
+            size = None  # The workflow has a size of its own.
         graph = catalog.bind(graph, req)
     elif workflow == "sd":
         graph = sd_graph(req, checkpoint)
@@ -329,6 +340,11 @@ async def render(client, req, request):
     data = (await client.get(COMFY+"/view", params=params)).raise_for_status().content
     if not data.startswith(b"\x89PNG\r\n\x1a\n" if image else b"fLaC"):
         raise HTTPException(502, "Unexpected ComfyUI file format")
+    if image and size:
+        try:
+            data = await run_in_threadpool(sizes.finish, data, size)
+        except (OSError, Image.DecompressionBombError) as e:
+            raise HTTPException(502, "Unexpected ComfyUI file format") from e
     return await save_output(data, image, req)
 
 
@@ -341,7 +357,8 @@ async def save_output(data, image, req):
 
 
 async def cloud_image(req):
-    body = {"prompt": req.refined, "size": req.settings.resolution.replace(" × ", "x"),
+    size = sizes.wanted(req.settings)
+    body = {"prompt": req.refined, "size": "{}x{}".format(*sizes.drawn(size, "cloud")),
             "response_format": "b64_json", "n": 1}
     model = req.modelId.removeprefix("cloud:")
     if model:
@@ -351,11 +368,18 @@ async def cloud_image(req):
                          for p in req.photos]
         body["prompt"] = f"Photo mode: {req.photoMode}. {req.refined}"
     async with httpx.AsyncClient(timeout=300, trust_env=False) as client:
-        response = await post(client, GATEWAY+"/images/generations", headers=AUTH, json=body)
+        try:
+            response = await post(client, GATEWAY+"/images/generations", headers=AUTH, json=body)
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code not in (400, 422) or body["size"] == "1024x1024":
+                raise
+            # Some providers only make squares. The shape is trimmed out of one below.
+            response = await post(client, GATEWAY+"/images/generations", headers=AUTH, json=body | {"size": "1024x1024"})
         try:
             data = await run_in_threadpool(photo_bytes, response.json()["data"][0]["b64_json"])
         except (KeyError, IndexError, TypeError, HTTPException) as exc:
             raise HTTPException(502, "FreeLLMAPI returned no usable image") from exc
+        data = await run_in_threadpool(sizes.finish, data, size)
         return await save_output(data, True, req)
 
 

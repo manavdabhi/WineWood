@@ -7,6 +7,8 @@ export interface Model {
   workflow: string
   memory: number | null
   photos: boolean
+  /** The most pixels it draws itself. Anything larger is enlarged afterwards. */
+  pixels?: number
 }
 
 export interface Catalog {

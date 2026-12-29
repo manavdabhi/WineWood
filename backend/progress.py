@@ -48,7 +48,14 @@ def follow(job, graph, message):
     if not stage:
         return
     if kind == "progress" and data.get("max"):
-        report(job, stage, data.get("value", 0), data["max"])
+        value, total = data.get("value", 0), data["max"]
+        if stage == "creating":  # Drawing in two passes still fills one bar.
+            passes = {key: n.get("inputs", {}).get("steps") for key, n in graph.items() if stage_of(n["class_type"]) == stage}
+            if len(passes) > 1 and all(isinstance(steps, int) for steps in passes.values()):
+                before = list(passes).index(str(data["node"]))
+                value += sum(list(passes.values())[:before])
+                total = sum(passes.values())
+        report(job, stage, value, total)
     elif JOBS.get(job, {}).get("stage") != stage:
         report(job, stage)
 
