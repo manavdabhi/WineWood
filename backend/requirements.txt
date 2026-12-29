@@ -8,3 +8,5 @@ numpy>=1.26,<3
 soundfile>=0.13,<1
 psutil>=5.9,<8
 websockets>=15,<18
+keyring>=25,<26; sys_platform == "win32"
+python-multipart>=0.0.20,<1

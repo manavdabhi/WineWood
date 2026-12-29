@@ -6,21 +6,25 @@ import io
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Literal
 from uuid import UUID, uuid4
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, Response
 from fastapi.concurrency import run_in_threadpool
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
-from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import contracts, errors, jobs, limits
+from .cache import Cache
 from . import catalog, formats, fresh, progress, recipes, setup, sizes
 from .graphs import MODE, image_graph, sd_graph
 
@@ -36,53 +40,60 @@ ORIGINS = ["http://localhost:1420", "http://127.0.0.1:1420", "tauri://localhost"
 
 @contextlib.asynccontextmanager
 async def lifespan(app):
-    # Only start.cmd can start it again, so only then may it end by itself.
-    task = asyncio.create_task(fresh.watch()) if os.getenv("WINEWOOD_RESTART") else None
-    yield
-    if task:
-        task.cancel()
+    try:
+        yield
+    finally:
+        await asyncio.gather(*(jobs.cancel(r) for r in list(jobs.records.values()) if r.task))
 
 
-app = FastAPI(title="WineWood", lifespan=lifespan)
+
+app = FastAPI(title="WineWood", version=str(fresh.VERSION), lifespan=lifespan,
+              responses={s: {"model": contracts.Failure} for s in (400, 403, 404, 409, 413, 422, 429, 500, 502, 503, 504)})
 gpu = asyncio.Lock()
 
 
-class Guard:
-    """Plain ASGI on purpose. @app.middleware("http") hides disconnects, so Cancel would never reach ComfyUI."""
-    def __init__(self, app):
-        self.app = app
+setup_lock = asyncio.Lock()
+local_cache = Cache(10)
+cloud_cache = Cache(10)
+setup_cache = Cache(5)
 
-    async def __call__(self, scope, receive, send):
-        reply = self.app
-        if scope["type"] == "http":
-            headers = Headers(scope=scope)
-            if headers.get("origin") not in [None, *ORIGINS]:
-                reply = JSONResponse({"detail": "Origin denied"}, 403)
-            elif int(headers.get("content-length", 0)) > 30_000_000:
-                reply = JSONResponse({"detail": "Attachments exceed request size"}, 413)
-        working = scope["type"] == "http" and scope["method"] == "POST"
-        fresh.busy += working
-        try:
-            await reply(scope, receive, send)
-        finally:
-            fresh.busy -= working
-
-
-app.add_middleware(Guard)
-app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "POST"],
-                   allow_headers=["Content-Type"])
+app.add_middleware(limits.Guard, origins=ORIGINS)
+app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "POST", "DELETE"],
+                   allow_headers=["Content-Type", "Idempotency-Key"], expose_headers=["X-Request-ID", "Retry-After"])
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
 
 class Settings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def legacy_ui_settings(cls, value):
+        if isinstance(value, dict):
+            return {k: v for k, v in value.items() if k not in ("ratio", "size", "check", "refine")}
+        return value
+
     resolution: str = Field(default="1024 × 1024", pattern=r"^[0-9]{3,4} × [0-9]{3,4}$")
+    width: int | None = Field(default=None, ge=256, le=9999)
+    height: int | None = Field(default=None, ge=256, le=9999)
+
+    @model_validator(mode="after")
+    def dimensions(self):
+        if self.width is not None or self.height is not None:
+            if self.width is None or self.height is None or self.width * self.height > 12_000_000:
+                raise ValueError("Invalid dimensions")
+            size = f"{self.width} × {self.height}"
+            if "resolution" in self.model_fields_set and self.resolution != size:
+                raise ValueError("Conflicting dimensions")
+            self.resolution = size
+        return self
+
     quality: Literal["Draft", "Standard", "High"] = "High"
     sound: Literal["both", "music", "voice"] = "both"
     language: str = Field(default="English", max_length=40)
     length: int = Field(default=180, ge=1, le=600)
     enhance: bool = False
     rag: bool = True
-    refine: bool = True
 
     @field_validator("resolution")
     @classmethod
@@ -94,11 +105,11 @@ class Settings(BaseModel):
 
 
 class Input(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     kind: Literal["image", "music"]
     prompt: str = Field(min_length=1, max_length=16000)
     modelId: str = Field(min_length=1, max_length=1024)
-    agentId: str = ""
+    agentId: str = Field(default="", max_length=256, deprecated=True, description="Legacy desktop metadata")
     settings: Settings = Field(default_factory=Settings)
     photoMode: Literal["edit", "merge", "reference"] | None = None
 
@@ -114,17 +125,25 @@ class Generation(Input):
     refined: str = Field(min_length=1, max_length=32000)
     lyrics: str | None = Field(default=None, max_length=32000)
     seed: int = Field(ge=0, le=2**53-1)
-    photos: list[str] = Field(default_factory=list, max_length=2)
-    jobId: str = Field(default="", max_length=64)
+    photos: list[str | bytes] = Field(default_factory=list, max_length=2)
+    jobId: str = Field(default="", max_length=64, pattern=r"^[a-zA-Z0-9_-]*$")
 
     @model_validator(mode="after")
     def validate_model(self):
         if not self.modelId.startswith(("cloud:", "comfy:", "unet:", "workflow:")) and self.modelId != {"image":"hidream-o1","music":"ace-step"}[self.kind]:
             raise ValueError("Choose an installed checkpoint")
+        if self.modelId in ("unet:", "workflow:", "comfy:"):
+            raise ValueError("Model name required")
         expected = {None: 0, "edit": 1, "merge": 2, "reference": 2}[self.photoMode]
         if len(self.photos) != expected or (self.photos and self.kind != "image"):
             raise ValueError("Photo count does not match the selected mode")
         return self
+
+
+class LegacyGeneration(Generation):
+    # Older desktop clients forwarded refinement preferences when rendering.
+    provider: str | None = None
+    llm: Literal["api", "local"] | None = None
 
 
 class Reply(BaseModel):
@@ -133,108 +152,137 @@ class Reply(BaseModel):
     lyrics: str | None = Field(default=None, max_length=32000)
 
 
-def explain(response):
-    """Why the gateway refused, in plain words, with what it said itself."""
-    try:
-        said = response.json()["error"]
-        said = str(said["message"] if isinstance(said, dict) else said)
-    except (ValueError, KeyError, TypeError):
-        said = ""
-    # Provider messages can quote a key or an account.
-    said = re.sub(r"[\w-]{28,}", "…", " ".join(said.split()))[:300]
-    low = said.lower()
-    if response.status_code == 429 or re.search(r"neuron|quota|rate.?limit|daily|allocation|exhausted", low):
-        why = "The free limit of the cloud provider is used up for now. Try again later, or add another provider in FreeLLMAPI."
-    elif re.search(r"nsfw|safety|flagged|moderat|policy|inappropriate", low):
-        why = "The provider's safety filter refused this prompt. They can be wrong about harmless prompts, so try other words."
-    elif response.status_code in (401, 403):
-        why = "FreeLLMAPI did not accept the key. Connect it again in Settings, under Setup."
-    elif "no usable keys" in low or "no enabled" in low or "configured" in low:
-        why = "FreeLLMAPI has no provider for this. Add one on its Keys page."
-    else:
-        why = "FreeLLMAPI could not do this."
-    return f"{why} It said: {said}" if said else f"{why} ({response.status_code})"
+def service_for(exc):
+    if isinstance(exc, httpx.HTTPError):
+        url = str(exc.request.url)
+        for name, base in (("gateway", GATEWAY), ("comfy", COMFY), ("ollama", LOCAL)):
+            if url.startswith(base + "/"):
+                return name
+    return "winewood"
 
 
 @app.exception_handler(httpx.HTTPError)
-async def unavailable(request, exc):
-    if isinstance(exc, httpx.HTTPStatusError) and str(exc.request.url).startswith(GATEWAY) \
-            and not request.url.path.endswith("/models"):
-        return JSONResponse({"detail": explain(exc.response)}, 502)
-    target = exc.request.url.host
-    status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "connection failed"
-    return JSONResponse({"detail": f"Check {target} and its configuration ({status})"}, 502)
-
-
+@app.exception_handler(StarletteHTTPException)
 @app.exception_handler(ValueError)
-async def malformed(request, exc):
-    return JSONResponse({"detail": "Invalid provider output. Try again."}, 502)
+@app.exception_handler(TimeoutError)
+async def unavailable(request, exc):
+    return errors.response(*errors.describe(exc, service_for(exc)))
 
 
-@app.get("/api/health")
+@app.exception_handler(RequestValidationError)
+async def invalid_input(request, exc):
+    first = exc.errors()[0]
+    message = ".".join(str(v) for v in first["loc"]) + " " + first["msg"]
+    return errors.response(*errors.describe(HTTPException(422, message)))
+
+
+@app.get("/api/health", response_model=contracts.Health)
 async def health():
-    return {"status": "ok", "gateway": "OpenAI-compatible",
+    return {"version": fresh.VERSION, "status": "ok", "gateway": "OpenAI-compatible",
             "catalog": "/api/models/local", "current": fresh.stamp() == fresh.STARTED}
 
 
 GATEWAY = os.getenv("FASTLLM_URL", os.getenv("FREELLMAPI_URL", "http://127.0.0.1:3001")).rstrip("/")
 if not GATEWAY.endswith("/v1"):
     GATEWAY += "/v1"
-KEY = os.getenv("FASTLLM_KEY") or os.getenv("FREELLMAPI_API_KEY")
+KEY = setup.credential(os.getenv("WINEWOOD_CREDENTIAL")) or os.getenv("FASTLLM_KEY") or os.getenv("FREELLMAPI_API_KEY")
 AUTH = {"Authorization": f"Bearer {KEY}"} if KEY else {}
 
 
 class SetupChange(BaseModel):
-    key: str | None = Field(default=None, max_length=400)
-    comfy: bool = False
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["set_gateway_key", "remove_gateway_key", "connect_comfy"]
+    key: str | None = Field(default=None, min_length=1, max_length=400)
+    destination: str | None = Field(default=None, max_length=2048)
+
+    @model_validator(mode="after")
+    def single_operation(self):
+        if self.operation == "set_gateway_key":
+            if not self.key or not self.key.strip():
+                raise ValueError("A key is required.")
+        elif self.model_fields_set != {"operation"}:
+            raise ValueError("Unexpected fields for this operation.")
+        return self
 
 
-@app.get("/api/setup")
+@app.get("/api/setup", response_model=contracts.Setup)
 async def setup_status():
-    return await setup.status(GATEWAY, KEY, COMFY)
+    return await setup_cache.get((GATEWAY, COMFY), lambda: setup.status(GATEWAY, KEY, COMFY))
 
 
-@app.post("/api/setup")
+@app.post("/api/setup", response_model=contracts.Setup)
 async def change_setup(change: SetupChange):
-    """Save a FreeLLMAPI key or the ComfyUI address in .env and use it right away. Keys are never sent back."""
     global GATEWAY, KEY, AUTH, COMFY
-    try:
-        if change.comfy:
-            COMFY = await setup.add_comfy()
-        elif change.key:
-            GATEWAY, KEY = await setup.add_key(change.key, GATEWAY)
-        else:
-            setup.store(FASTLLM_KEY="", FREELLMAPI_API_KEY="")
-            KEY = None
-    except ValueError as e:
-        raise HTTPException(422, str(e)) from e
-    except OSError as e:
-        raise HTTPException(500, "Cannot write backend/.env. Check that the WineWood folder is not read-only.") from e
-    AUTH = {"Authorization": f"Bearer {KEY}"} if KEY else {}
-    return await setup_status()
+    async with setup_lock:
+        try:
+            if change.operation == "connect_comfy":
+                COMFY = await setup.add_comfy()
+            elif change.operation == "set_gateway_key":
+                GATEWAY, KEY = await setup.add_key(change.key, GATEWAY, change.destination)
+            else:
+                setup.save_key(None)
+                KEY = None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(500, "Cannot save WineWood settings.") from exc
+        AUTH = {"Authorization": f"Bearer {KEY}"} if KEY else {}
+        for cache in (setup_cache, local_cache, cloud_cache):
+            cache.clear()
+        return await setup_status()
 
 
-@app.get("/api/models/local")
-async def local_models():
-    return await catalog.discover(LOCAL, COMFY) | {"version": fresh.VERSION}
+@app.get("/api/models/local", response_model=contracts.Catalog, response_model_exclude_unset=True)
+async def local_models(refresh: bool = False):
+    return await local_cache.get((LOCAL, COMFY), lambda: catalog.discover(LOCAL, COMFY), refresh) | {"version": fresh.VERSION}
 
 
-@app.get("/api/models")
-async def models():
+# Optional mappings for gateways that omit capabilities from their model list.
+MODEL_ROUTES = json.loads(os.getenv("WINEWOOD_MODEL_ROUTES", "{}"))
+CAPABILITIES = {"chat", "structured_output", "image", "image_edit", "music", "speech", "seed"}
+
+
+def capabilities(name):
+    configured = MODEL_ROUTES.get(name, {}).get("capabilities")
+    if configured is not None:
+        return set(configured)
+    metadata = cloud_cache.peek(GATEWAY) or {"entries": []}
+    return next((set(e["capabilities"]) for e in metadata["entries"] if e["id"] == name), set())
+
+
+async def remote_models():
     async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
-        data = (await client.get(GATEWAY+"/models", params={"available":"true"}, headers=AUTH)).raise_for_status().json()
-        ids = list(dict.fromkeys(row["id"] for row in data.get("data", []) if row.get("id")))
-        if not ids:
-            raise HTTPException(503, "No available gateway models")
-        return {"models": ids}
+        reply = await limits.download(client, "GET", GATEWAY+"/models", limit=2_000_000,
+                                      params={"available":"true"}, headers=AUTH)
+        data = reply.raise_for_status().json()
+    if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+        raise ValueError("Invalid model list")
+    entries = {}
+    for row in data["data"]:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
+            raise ValueError("Invalid model entry")
+        name = row["id"]
+        caps = MODEL_ROUTES.get(name, {}).get("capabilities", row.get("capabilities", []))
+        known = sorted(CAPABILITIES.intersection(v for v in caps if isinstance(v, str))) if isinstance(caps, list) else []
+        entries[name] = {"id": name, "capabilities": known}
+    return {"models": list(entries), "entries": list(entries.values())}
+
+
+@app.get("/api/models", response_model=contracts.Models)
+async def models(refresh: bool = False):
+    return await cloud_cache.get(GATEWAY, remote_models, refresh)
 
 
 async def post(client, url, **kwargs):
-    return (await client.post(url, **kwargs)).raise_for_status()
+    return (await limits.download(client, "POST", url, limit=2_000_000, **kwargs)).raise_for_status()
+
+
+async def provider_get(client, url):
+    return await limits.download(client, "GET", url, limit=8_000_000)
 
 
 async def release_comfy(client):
-    queue = (await client.get(COMFY+"/queue")).raise_for_status().json()
+    queue = (await provider_get(client, COMFY+"/queue")).raise_for_status().json()
     if queue.get("queue_running") or queue.get("queue_pending"):
         raise HTTPException(409, "ComfyUI is busy. Wait for its queue to finish.")
     await post(client, COMFY+"/free", json={"unload_models": True, "free_memory": True})
@@ -243,10 +291,24 @@ async def release_comfy(client):
 
 
 gpu_ready = True
+unconfirmed_model = None
+
+
+async def unload(client, model):
+    global gpu_ready
+    async with asyncio.timeout(40):
+        await post(client, LOCAL+"/api/generate", json={"model": model, "keep_alive": 0, "stream": False})
+        for _ in range(60):
+            rows = (await provider_get(client, LOCAL+"/api/ps")).raise_for_status().json()["models"]
+            if not any(m.get("name") in (model, model+":latest") for m in rows):
+                gpu_ready = True
+                return
+            await asyncio.sleep(.5)
+    raise HTTPException(503, "Ollama did not release the refiner")
 
 
 async def local_chat(client, messages, selected):
-    global gpu_ready
+    global gpu_ready, unconfirmed_model
     model = selected or MODEL
     if selected and selected not in {m["id"] for m in await catalog.ollama(client, LOCAL)}:
         raise HTTPException(422, "Ollama model unavailable. Refresh Models.")
@@ -257,23 +319,21 @@ async def local_chat(client, messages, selected):
             pass  # Refinement can run before ComfyUI is installed.
         try:
             gpu_ready = False
+            unconfirmed_model = model
             response = await post(client, LOCAL+"/api/chat", json={
                 "model": model, "messages": messages, "stream": False, "format": "json",
                 "think": False, "keep_alive": 0})
-            return response.json()["message"]["content"]
-        finally:
-            await post(client, LOCAL+"/api/generate", json={"model": model, "keep_alive": 0, "stream": False})
-            for _ in range(60):
-                models = (await client.get(LOCAL+"/api/ps")).raise_for_status().json()["models"]
-                if not any(m.get("name") in (model, model+":latest") for m in models):
-                    gpu_ready = True
-                    break
-                await asyncio.sleep(.5)
-            else:
-                raise HTTPException(503, "Ollama did not release the refiner")
+            content = response.json()["message"]["content"]
+        except BaseException:
+            # A cleanup outage must not hide the original refinement failure.
+            with contextlib.suppress(Exception):
+                await unload(client, model)
+            raise
+        await unload(client, model)
+        return content
 
 
-@app.post("/api/refine")
+@app.post("/api/refine", response_model=contracts.Refined, response_model_exclude_none=True)
 async def refine(req: Refinement):
     vocals = req.kind == "music" and req.settings.sound != "music"
     directive = ("Describe the subject, action, background, lighting, style and camera. Preserve constraints. "
@@ -293,9 +353,11 @@ async def refine(req: Refinement):
             if req.llm == "local":
                 raw = await local_chat(client, messages, req.provider)
             else:
-                choices = (await models())["models"]
-                model = req.provider or choices[0]
-                if model not in choices:
+                entries = (await models())["entries"]
+                chat = [entry["id"] for entry in entries if "chat" in entry["capabilities"] or "structured_output" in entry["capabilities"]]
+                unknown = [entry["id"] for entry in entries if not entry["capabilities"]]
+                model = req.provider or next(iter(chat), None)
+                if not model or model not in chat + unknown:
                     raise HTTPException(422, "That refiner is not available any more. Choose another one beside the prompt.")
                 response = await post(client, GATEWAY+"/chat/completions", headers=AUTH,
                                       json={"model": model, "messages": messages, "stream": False})
@@ -311,9 +373,14 @@ async def refine(req: Refinement):
     return reply
 
 
-def photo_bytes(encoded):
+def photo_bytes(encoded, max_bytes=10_000_000):
     try:
-        with Image.open(io.BytesIO(base64.b64decode(encoded, validate=True))) as image:
+        if isinstance(encoded, str) and len(encoded) > 4 * ((max_bytes + 2) // 3):
+            raise ValueError()
+        raw = encoded if isinstance(encoded, bytes) else base64.b64decode(encoded, validate=True)
+        if len(raw) > max_bytes:
+            raise ValueError()
+        with Image.open(io.BytesIO(raw)) as image:
             if image.width * image.height > 20000000:
                 raise ValueError()
             buf = io.BytesIO()
@@ -343,27 +410,16 @@ async def complete(client, graph):
                     node["inputs"][key] = extra["default"]
 
 
-def refused(reply):
-    """What ComfyUI had against the graph."""
-    try:
-        body = reply.json()
-        first = next((n["errors"][0] | {"node": n.get("class_type")} for n in (body.get("node_errors") or {}).values() if n.get("errors")), None)
-        said = f"{first['message']}: {first.get('details') or first['node']}" if first else body["error"]["message"]
-    except (ValueError, KeyError, TypeError, AttributeError, IndexError):
-        said = "Check the model file and update ComfyUI."
-    return f"ComfyUI did not accept this model. {str(said)[:300]}"
-
-
 def broke(record):
     """Why ComfyUI stopped halfway."""
     said = next((str(m[1].get("exception_message", "")) for m in record["status"].get("messages") or []
                  if isinstance(m, list) and len(m) == 2 and m[0] == "execution_error" and isinstance(m[1], dict)), "")
     if re.search(r"out of memory|allocation on device", said, re.I):
         return "The graphics card ran out of memory. Choose a smaller model or a lower quality, and close other programs that use the card."
-    return "ComfyUI stopped while making this. " + (said.strip()[:300] or "Its own window says why.")
+    return "ComfyUI stopped during generation. Check its local execution log."
 
 
-async def render(client, req, request):
+async def render(client, req):
     output = "13"
     place, _, name = req.modelId.partition(":")
     old = not name
@@ -405,25 +461,33 @@ async def render(client, req, request):
         graph = build(req, name, folder, recipes.recipe(name), files)
     if folder:
         await complete(client, graph)
-    if await request.is_disconnected():
-        raise HTTPException(499, "Cancelled")
     async with progress.watch(COMFY, req.jobId, graph) as client_id:
-        submission = await client.post(COMFY+"/prompt", json={"prompt": graph, "client_id": client_id})
-        if submission.status_code == 400:
-            raise HTTPException(502, refused(submission))
-        pid = submission.raise_for_status().json()["prompt_id"]
+        # Obtain the prompt ID even if cancellation coincides with submission.
+        errors.event("provider_attempt", job=req.jobId, provider="comfy", model=name, attempt=1)
+        submitted = asyncio.create_task(limits.download(client, "POST", COMFY+"/prompt", limit=2_000_000,
+                                             timeout=8, json={"prompt": graph, "client_id": client_id}))
+        pid = None
         try:
+            submission = await asyncio.shield(submitted)
+            if submission.status_code == 400:
+                raise HTTPException(502, "ComfyUI rejected the workflow. Check its nodes and installed models.")
+            pid = submission.raise_for_status().json()["prompt_id"]
             async with asyncio.timeout(3600):
                 while True:
-                    if await request.is_disconnected():
-                        raise HTTPException(499, "Cancelled")
-                    history = (await client.get(COMFY+"/history/"+pid)).raise_for_status().json()
+                    history = (await provider_get(client, COMFY+"/history/"+pid)).raise_for_status().json()
                     if pid in history:
                         break
                     await asyncio.sleep(.75)
         except BaseException:
-            await post(client, COMFY+"/queue", json={"delete": [pid]})
-            await post(client, COMFY+"/interrupt", json={"prompt_id": pid})
+            if pid is None:
+                with contextlib.suppress(Exception):
+                    pid = (await submitted).raise_for_status().json()["prompt_id"]
+            if pid is None:
+                raise
+            for endpoint, body in (("/queue", {"delete": [pid]}), ("/interrupt", {"prompt_id": pid})):
+                with contextlib.suppress(httpx.HTTPError, TimeoutError):
+                    async with asyncio.timeout(3):
+                        await post(client, COMFY+endpoint, json=body)
             raise
     progress.report(req.jobId, "finishing")
     record = history[pid]
@@ -431,7 +495,7 @@ async def render(client, req, request):
         raise HTTPException(502, broke(record))
     item = record["outputs"][output]["images" if image else "audio"][0]
     params = {k: item[k] for k in ("filename", "subfolder", "type")}
-    data = (await client.get(COMFY+"/view", params=params)).raise_for_status().content
+    data = (await limits.download(client, "GET", COMFY+"/view", params=params)).raise_for_status().content
     if not data.startswith(b"\x89PNG\r\n\x1a\n" if image else b"fLaC"):
         raise HTTPException(502, "Unexpected ComfyUI file format")
     if image and size:
@@ -439,17 +503,41 @@ async def render(client, req, request):
             data = await run_in_threadpool(sizes.finish, data, size)
         except (OSError, Image.DecompressionBombError) as e:
             raise HTTPException(502, "Unexpected ComfyUI file format") from e
-    return await save_output(data, image, req)
+    used_seed = any(n["inputs"].get(key) == req.seed for n in graph.values() for key in ("seed", "noise_seed"))
+    return await save_output(data, image, req, name, req.seed if used_seed else None)
 
 
-async def save_output(data, image, req):
+async def save_output(data, image, req, model=None, effective_seed=None):
     OUT.mkdir(exist_ok=True)
     uid = uuid4()
-    if not image:
+    metadata = {}
+    if image:
+        def inspect_image():
+            with Image.open(io.BytesIO(data)) as output:
+                if output.width * output.height > 20_000_000:
+                    raise ValueError("Provider image exceeds pixel limit")
+                output.verify()
+                return {"width": output.width, "height": output.height}
+        try:
+            metadata.update(await run_in_threadpool(inspect_image))
+        except (OSError, Image.DecompressionBombError) as exc:
+            raise HTTPException(502, "Invalid provider image.") from exc
+    else:
         data = await run_in_threadpool(formats.fit, data, req.settings.length)
-    path = OUT / (str(uid) + (".png" if image else formats.suffix(data) or ".flac"))
-    await run_in_threadpool(path.write_bytes, data)
-    return {"id": str(uid), "mediaUrl": f"/api/media/{uid}", "seed": req.seed}
+        metadata["duration"] = formats.soundfile.info(io.BytesIO(data)).duration
+    suffix = ".png" if image else formats.suffix(data)
+    if not suffix:
+        raise ValueError("Invalid provider format")
+    result = contracts.Output(id=str(uid), mediaUrl=f"/api/media/{uid}", seed=req.seed, requestedSeed=req.seed,
+                              effectiveSeed=effective_seed, model=model, **metadata)
+    with tempfile.NamedTemporaryFile(dir=OUT, delete=False) as f:
+        temp = Path(f.name)
+    try:
+        await run_in_threadpool(temp.write_bytes, data)
+        temp.replace(OUT / (str(uid) + suffix))
+    finally:
+        temp.unlink(missing_ok=True)
+    return result.model_dump()
 
 
 # Cloudflare models that draw the shape they are asked for, cheapest first. FLUX.1 Schnell, which automatic
@@ -466,114 +554,201 @@ async def cloud_image(req):
                          for p in req.photos]
         body["prompt"] = f"Photo mode: {req.photoMode}. {req.refined}"
     model = req.modelId.removeprefix("cloud:")
+    required = "image_edit" if req.photos else "image"
+    if model and capabilities(model) and required not in capabilities(model):
+        raise HTTPException(422, "Selected model does not advertise the requested image capability.")
+    if not model:
+        entries = (cloud_cache.peek(GATEWAY) or {"entries": []})["entries"]
+        model = next((entry["id"] for entry in entries if required in entry["capabilities"]), "")
     tries = [(model, shape)]
     if shape != "1024x1024" and not model and not req.photos:
         tries = [(name, shape) for name in SHAPED] + tries
     # Providers disagree on which sizes they take, and some take none. Without one, each uses its own.
     tries.append((model, None))
-    spare = error = None
     async with httpx.AsyncClient(timeout=300, trust_env=False) as client:
-        for name, asked in tries:
-            if spare and (name not in SHAPED or not asked):
-                break  # A square is already here. Another one would not be any wider.
+        for attempt, (name, asked) in enumerate(tries, 1):
+            payload = dict(body)
+            if asked:
+                payload["size"] = asked
+            if name:
+                payload["model"] = name
+            if "seed" in capabilities(name):
+                payload["seed"] = req.seed
+            errors.event("provider_attempt", job=req.jobId, provider="gateway", model=name, attempt=attempt)
+            response = await limits.download(client, "POST", GATEWAY+"/images/generations", headers=AUTH, json=payload)
+            if response.is_error:
+                try:
+                    error = response.json()["error"]
+                    detail = error.get("message", "") if isinstance(error, dict) else str(error)
+                except (ValueError, TypeError, KeyError):
+                    detail = ""
+                detail = str(detail)[:2048].lower()
+                unknown = re.search(r"unknown (image )?model|unsupported model", detail)
+                size_error = detail == "size" or re.search(r"unsupported size|invalid size|requires one [0-9]+x[0-9]+", detail)
+                permanent = re.search(r"policy|safety|nsfw|quota|rate.?limit|moderation", detail)
+                next_model = tries[attempt][0] if attempt < len(tries) else name
+                if (attempt < len(tries) and response.status_code in (400, 404, 422) and not permanent
+                        and (unknown and next_model != name or size_error and asked)):
+                    continue
+                response.raise_for_status()
+            result = response.json()
             try:
-                response = await post(client, GATEWAY+"/images/generations", headers=AUTH,
-                                      json=body | ({"size": asked} if asked else {}) | ({"model": name} if name else {}))
-                data = await run_in_threadpool(photo_bytes, response.json()["data"][0]["b64_json"])
-            except httpx.HTTPStatusError as e:
-                note = f"Cloud image, {name or 'automatic'}, {asked or 'any size'}: {explain(e.response)}"
-                print(note.encode("ascii", "replace").decode(), flush=True)  # Not every console can show every letter.
-                if e.response.status_code in (401, 403) or (name == model and e.response.status_code == 429):
-                    raise
-                error = e
-                continue
-            except (KeyError, IndexError, TypeError, HTTPException) as e:
-                error = HTTPException(502, "FreeLLMAPI returned no usable image")
-                error.__cause__ = e
-                continue
-            if sizes.fits(data, size):
-                spare = data
-                break
-            spare = spare or data
-    if not spare:
-        raise error
-    # Whatever is left over at the sides or the top is trimmed, so the ratio always holds.
-    return await save_output(await run_in_threadpool(sizes.finish, spare, size), True, req)
-
-
-# FreeLLMAPI documents no address and no automatic choice for music, only for speech, and a speech model would read
-# the prompt aloud. So Auto asks for music models by name. A gateway without one of these refuses its name at once.
-MUSICAL = re.compile(r"music|song|lyria|ace-?step|stable-?audio|riffusion|audioldm|diffrhythm|\bsuno|\byue\b", re.I)
-SINGERS = ("ACE-Step/Ace-Step1.5", "ACE-Step/ACE-Step-v1-3.5B", "stabilityai/stable-audio-3-medium",
-           "stabilityai/stable-audio-open-1.0", "facebook/musicgen-large", "facebook/musicgen-medium", "facebook/musicgen-small")
-MUSIC_PATHS = ("/music/generations", "/audio/generations")  # Not documented. Used if a version has them.
-
-
-async def music_tries(client, req):
-    name = req.modelId.removeprefix("cloud:")
-    text = f"{req.refined}, {MODE[req.settings.sound]}" + (f"\n\nLyrics:\n{req.lyrics}" if req.lyrics else "")
-    speech = lambda model: ("/audio/speech", {"model": model, "input": text, "voice": "alloy", "response_format": "flac"})
-    if name:
-        return [speech(name)]
-    listed = []
-    with contextlib.suppress(httpx.HTTPStatusError, ValueError, KeyError, TypeError, AttributeError):
-        rows = (await client.get(GATEWAY+"/models", headers=AUTH)).raise_for_status().json()["data"]
-        listed = [r["id"] for r in rows if MUSICAL.search(r["id"])]
-    song = {"prompt": req.refined, "lyrics": req.lyrics or "", "duration": req.settings.length, "response_format": "flac"}
-    return [(path, song) for path in MUSIC_PATHS] + [speech(m) for m in dict.fromkeys([*listed, *SINGERS])]
+                row = result["data"][0]
+                data = await run_in_threadpool(photo_bytes, row["b64_json"], 50_000_000)
+            except (HTTPException, KeyError, IndexError, TypeError) as exc:
+                raise HTTPException(502, "Gateway returned an invalid picture.") from exc
+            made = await run_in_threadpool(sizes.finish, data, size)
+            return await save_output(made, True, req, result.get("model") or name or None, row.get("seed"))
+    raise HTTPException(502, "No supported image route.")
 
 
 async def cloud_music(req):
-    said = ""
+    selected = req.modelId.removeprefix("cloud:")
+    entries = (await models())["entries"] if not selected else []
+    name = selected or next((e["id"] for e in entries if "music" in e["capabilities"]), None)
+    if not name:
+        raise HTTPException(422, "Select a music model or configure a music-capable route.")
+    if capabilities(name) and "music" not in capabilities(name):
+        raise HTTPException(422, "Selected model does not advertise music generation.")
+    route = MODEL_ROUTES.get(name, {})
+    path = route.get("endpoint", "/music/generations")
+    if path not in ("/music/generations", "/audio/generations", "/audio/speech"):
+        raise HTTPException(422, "Unsupported music endpoint.")
+    if path == "/audio/speech":
+        if "music" not in route.get("capabilities", []):
+            raise HTTPException(422, "This endpoint requires an explicit music-capable mapping.")
+        body = {"model": name, "input": req.refined + " " + MODE[req.settings.sound] + "\n" + (req.lyrics or ""),
+                "voice": "alloy", "response_format": "flac"}
+    else:
+        body = {"model": name, "prompt": req.refined + " " + MODE[req.settings.sound], "lyrics": req.lyrics or "",
+                "duration": req.settings.length, "response_format": "flac"}
+    if "seed" in capabilities(name):
+        body["seed"] = req.seed
+    errors.event("provider_attempt", job=req.jobId, provider="gateway", model=name, attempt=1)
     async with httpx.AsyncClient(timeout=600, trust_env=False) as client:
-        for path, body in await music_tries(client, req):
-            response = await client.post(GATEWAY+path, headers=AUTH, json=body)
-            if response.is_success and formats.suffix(response.content):
-                return await save_output(response.content, False, req)
-            if response.is_success or path in MUSIC_PATHS and response.status_code in (400, 404, 405, 422, 501):
-                continue
-            note = f"Cloud music, {body.get('model', path)}: {explain(response)}"
-            print(note.encode("ascii", "replace").decode(), flush=True)
-            if req.modelId != "cloud:" or response.status_code in (401, 403, 429):
-                response.raise_for_status()
-            said = explain(response)
-    raise HTTPException(502, "FreeLLMAPI returned no usable music." if req.modelId != "cloud:" else
-                        "FreeLLMAPI has no music model that answers. Its audio models read text aloud, they do not make music. "
-                        "If one of yours does, type its name in Models. " + said)
+        reply = await limits.download(client, "POST", GATEWAY + path, headers=AUTH, json=body)
+        return await save_output(reply.raise_for_status().content, False, req, name)
 
 
-@app.post("/api/generate")
-async def generate(req: Generation, request: Request):
-    if req.modelId.startswith("cloud:"):
-        progress.report(req.jobId, "cloud")
-        return await (cloud_image if req.kind == "image" else cloud_music)(req)
-    progress.report(req.jobId, "waiting")
-    async with gpu, httpx.AsyncClient(timeout=120, trust_env=False) as client:
-        try:
+async def perform(req, record):
+    global gpu_ready
+    cloud = record.pool == "cloud"
+    async with jobs.cloud_slots if cloud else gpu:
+        record.state = "running"
+        if cloud:
+            progress.report(req.jobId, "cloud")
+            return await (cloud_image if req.kind == "image" else cloud_music)(req)
+        async with httpx.AsyncClient(timeout=120, trust_env=False) as client:
             if not gpu_ready:
-                raise HTTPException(503, "Local refiner unload unconfirmed. Retry local refinement.")
-            return await render(client, req, request)
-        except TimeoutError as e:
-            raise HTTPException(504, "Generation timed out") from e
-        except (KeyError, IndexError, TypeError) as e:
-            raise HTTPException(502, "Incomplete ComfyUI response") from e
+                reply = await provider_get(client, LOCAL + "/api/ps")
+                loaded = reply.json().get("models") if reply.is_success else None
+                if not isinstance(loaded, list) or any(m.get("name") in (unconfirmed_model, f"{unconfirmed_model}:latest") for m in loaded):
+                    raise HTTPException(503, "Waiting for Ollama to release the GPU.")
+                gpu_ready = True
+            return await render(client, req)
 
 
-@app.get("/api/progress/{job}")
+@app.post("/api/jobs", status_code=202, response_model=contracts.Job)
+async def submit_job(req: Generation, idempotency_key: str | None = Header(default=None, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")):
+    if idempotency_key and req.jobId and req.jobId != idempotency_key:
+        raise HTTPException(422, "Conflicting job identifiers.")
+    return jobs.submit(req, perform, idempotency_key).view()
+
+
+@app.post("/api/jobs/uploads", status_code=202, response_model=contracts.Job)
+async def upload_job(brief: str = Form(max_length=100_000), photos: list[UploadFile] = File()):
+    if not 1 <= len(photos) <= 2:
+        raise HTTPException(422, "Attach one or two photos.")
+    try:
+        fields = json.loads(brief)
+        if not isinstance(fields, dict) or "photos" in fields:
+            raise ValueError()
+        images = []
+        for upload in photos:
+            raw = await upload.read(10_000_001)
+            if len(raw) > 10_000_000:
+                raise HTTPException(413, "Photo exceeds 10 MB.")
+            images.append(raw)
+        req = Generation.model_validate(fields | {"photos": images})
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(422, "Invalid generation brief or photo count.") from exc
+    return jobs.submit(req, perform).view()
+
+
+@app.get("/api/jobs/{job}", response_model=contracts.Job)
+async def get_job(job: str):
+    return jobs.lookup(job).view()
+
+
+@app.delete("/api/jobs/{job}", response_model=contracts.Job)
+async def cancel_job(job: str):
+    return await jobs.cancel(jobs.lookup(job))
+
+
+@app.post("/api/generate", response_model=contracts.Output, response_model_exclude_none=False)
+async def generate(req: LegacyGeneration, request: Request):
+    record = jobs.submit(req, perform)
+    while (task := record.task) and not task.done():
+        if await request.is_disconnected():
+            await jobs.cancel(record)
+            raise HTTPException(499, "Cancelled.")
+        await asyncio.wait([task], timeout=.25)
+    if record.error:
+        return errors.response(record.status, record.error)
+    if record.state == "cancelled":
+        raise HTTPException(499, "Cancelled.")
+    return record.result
+
+
+@app.get("/api/progress/{job}", response_model=contracts.Progress)
 async def job_progress(job: str):
-    return progress.JOBS.get(job) or {"stage": "waiting", "value": 0, "max": 0}
+    return jobs.lookup(job).view()["progress"]
 
 
-@app.get("/api/media/{uid}")
-def media(uid: UUID, format: Literal["png", "jpg", "webp", "mp3", "wav", "flac"] | None = None):
+def media_path(uid):
     path = next((p for end in formats.MIME if (p := OUT / f"{uid}{end}").is_file()), None)
     if not path:
         raise HTTPException(404, "Output unavailable")
+    return path
+
+
+@app.get("/api/storage", response_model=contracts.Storage)
+def storage():
+    count = total = 0
+    for path in OUT.glob("*"):
+        if path.suffix in formats.MIME and path.is_file():
+            with contextlib.suppress(FileNotFoundError):
+                total += path.stat().st_size
+                count += 1
+    return {"count": count, "bytes": total}
+
+
+@app.delete("/api/media/{uid}", status_code=204)
+def delete_media(uid: UUID):
+    media_path(uid).unlink(missing_ok=True)
+    return Response(status_code=204)
+
+
+class TemporaryExport(FileResponse):
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            Path(self.path).unlink(missing_ok=True)
+
+
+@app.get("/api/media/{uid}", response_class=FileResponse, responses={200: {"content": {mime: {"schema": {"type": "string", "format": "binary"}} for mime in formats.MIME.values()}}})
+def media(uid: UUID, format: Literal["png", "jpg", "webp", "mp3", "wav", "flac"] | None = None):
+    path = media_path(uid)
     if not format or path.suffix == "." + format:
         return FileResponse(path, media_type=formats.MIME[path.suffix])
     if (format in formats.IMAGES) != (path.suffix == ".png"):
         raise HTTPException(422, "A picture cannot be saved as music, or music as a picture")
+    with tempfile.NamedTemporaryFile(suffix="."+format, delete=False) as out:
+        converted = Path(out.name)
     try:
-        return Response(formats.convert(path, format), media_type=formats.MIME["." + format])
+        formats.convert(path, format, converted)
+        return TemporaryExport(converted, media_type=formats.MIME["." + format])
     except (OSError, RuntimeError, Image.DecompressionBombError) as e:
+        converted.unlink(missing_ok=True)
         raise HTTPException(500, f"Cannot save this as {format.upper()}. Choose another format.") from e

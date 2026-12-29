@@ -9,7 +9,7 @@ Run everything on the same computer. Python 3.12 is the tested version. Open Pow
 The launcher creates a virtual environment, installs dependencies and runs FastAPI on loopback. Open http://127.0.0.1:8000/docs to test without the UI. In another terminal run these checks.
 
 ```powershell
-.\backend\.venv\Scripts\python.exe -m unittest backend.test_api -v
+.\backend\.venv\Scripts\python.exe -m unittest discover -s backend -t . -v
 .\backend\.venv\Scripts\python.exe -m backend.check
 ```
 
@@ -17,7 +17,7 @@ The first command simulates providers. The second lists detected hardware, local
 
 ## Choose models in WineWood
 
-Open **Models → Refresh** after installing or deleting weights. Choose an Ollama refiner or select FreeLLMAPI in Settings. Choose an image or music model separately. Cloud images can use automatic routing or a model ID from the gateway Image tab. The approved prompt and any attached photos are sent to FreeLLMAPI for cloud images. Cloud seeds and sizes depend on provider support. Music requires ComfyUI.
+Open **Models → Refresh** after installing or deleting weights. Choose an Ollama refiner or select FreeLLMAPI in Settings. Choose an image or music model separately. Cloud images can use automatic routing or a model ID from the gateway Image tab. The approved prompt and any attached photos are sent to FreeLLMAPI for cloud images. Cloud seeds and sizes depend on provider support. Cloud music requires a gateway that serves a music generation model.
 
 GET /api/models/local lists installed Ollama tags and ComfyUI checkpoint names, local workflows, device memory and per-service errors. Pass the exact returned ID as provider for local refinement or modelId for generation. GET /api/models lists available gateway models. For cloud images use modelId "cloud:" for automatic routing or "cloud:MODEL_ID".
 
@@ -35,15 +35,39 @@ The graphs are built in Python. No JSON import is needed. Compare with the upstr
 
 **Local refinement** uses Ollama at http://127.0.0.1:11434. Set OLLAMA_MODEL to an installed chat model with JSON output support. The UI passes the selected tag. OLLAMA_MODEL is only a fallback for legacy API calls without a provider. Keep one backend worker. WineWood checks the ComfyUI queue, requests model eviction, runs Ollama, requests unload and checks /api/ps before allowing generation. ComfyUI cleanup is asynchronous. Its /free response does not certify actual VRAM reclamation. Watch GPU memory during the first real test. Use a dedicated instance because /free affects cached models across that instance.
 
-**Cloud refinement** uses an OpenAI-compatible gateway. FASTLLM_URL overrides FREELLMAPI_URL and defaults to http://127.0.0.1:3001. Use the root or /v1 URL. FASTLLM_KEY overrides FREELLMAPI_API_KEY. Settings lists IDs returned by /v1/models?available=true. Auto chooses the first ID. Choose a chat model able to return JSON. The gateway receives the brief, settings and enabled text excerpts. Refinement does not send photos. GET /api/setup reports whether the gateway and ComfyUI answer. POST /api/setup with {"key": "..."} checks a gateway key, saves it as FASTLLM_KEY in .env and uses it without a restart; {"comfy": true} finds ComfyUI on another port and saves COMFY_URL. Keys are never returned.
+**Cloud refinement** uses an OpenAI-compatible gateway. FASTLLM_URL overrides FREELLMAPI_URL and defaults to http://127.0.0.1:3001. Use the root or /v1 URL. FASTLLM_KEY overrides FREELLMAPI_API_KEY. Settings lists IDs returned by /v1/models?available=true. Auto uses advertised chat capabilities. Select a specific refiner if its gateway omits metadata. The gateway receives the brief, settings and enabled text excerpts. Review the destination shown in Setup before saving a key. On Windows the API stores newly saved keys in Credential Manager. On other platforms it atomically updates a user-only .env file.
 
-**Image size** is settings.resolution as "WIDTH × HEIGHT", from 256 pixels a side up to 12 megapixels. sizes.py picks the size to draw at: up to 4 megapixels for HiDream, about 1 for SDXL and cloud models, and a small first pass followed by a second one at about 1 megapixel for SD 1.x. The result is then resized to exactly what was asked. For cloud:auto and any ratio but square, the models in SHAPED are tried first because they draw the shape they are asked for. If none is available, the gateway picks one and the shape is trimmed out of a square. When a provider refuses the size, one more request goes out without any. If that fails too, the answer says what the gateway said.
+**Image size** uses integer settings.width and settings.height (legacy clients can send settings.resolution as "WIDTH × HEIGHT"), from 256 pixels a side up to 12 megapixels. sizes.py picks the size to draw at: up to 4 megapixels for HiDream, about 1 for SDXL and cloud models, and a small first pass followed by a second one at about 1 megapixel for SD 1.x. The result is then resized to exactly what was asked. For cloud: and any ratio but square, the models in SHAPED are tried first because they draw the shape they are asked for. If none is available, the gateway picks one and the shape is trimmed out of a square. When a provider refuses the size, one more request goes out without any. The first successful image is used. Provider failures return a sanitized error.
 
-**Cloud music:** modelId cloud:NAME sends music to the gateway's /v1/audio/speech with that model name. modelId cloud: (Auto) first tries /v1/music/generations and /v1/audio/generations, which FreeLLMAPI does not document, then the models it lists whose names look musical, then a few known music models. It never asks for speech without a model name, because a speech model would read the prompt aloud. If nothing answers, the error says so.
+**Cloud music** uses a selected model or a model advertising the music capability. The default endpoint is /music/generations. Configure WINEWOOD_MODEL_ROUTES in backend/.env for gateways that use /audio/generations or a model-specific /audio/speech endpoint. The latter requires an explicit music capability. See .env.example for a mapping. An empty capabilities array means the provider did not declare capabilities.
 
 **Length and formats:** settings.length goes into the ComfyUI graph, custom workflows included, and a song that comes back more than a second too long is ended at the chosen length with a short fade. GET /api/media/{id}?format=png, jpg, webp, mp3, wav or flac returns a converted copy.
 
 **Updates:** started by start.cmd, the API ends with code 75 when its files change and nothing is being made, and start.cmd starts it again. /api/health reports current. Raise VERSION in fresh.py together with API in src/lib/setup.ts when the interface needs something new.
+
+## Desktop API v6
+
+| Request | Behavior |
+|---|---|
+| GET /api/health | Cheap process health, compatibility version and update status |
+| POST /api/setup | Send one operation. set_gateway_key takes key and an optional displayed destination. remove_gateway_key and connect_comfy take no other fields. |
+| GET /api/models, GET /api/models/local | Gateway capabilities or local inventory. Use refresh=true to bypass the inventory cache. |
+| POST /api/jobs | Submit a generation brief. Returns 202 with id, statusUrl and current state. Reuse the same Idempotency-Key header or jobId in the brief to recover an existing job. A changed brief with the same ID returns 409. |
+| POST /api/jobs/uploads | Multipart form with a JSON brief and one or two photos fields. Put jobId in the brief for retry protection. Each photo may use up to 10 MB and 20 megapixels. |
+| GET /api/jobs/{id} | Returns state, progress, result and error. States are queued, running, succeeded, failed and cancelled. Unknown and expired IDs return 404. |
+| DELETE /api/jobs/{id} | Cancels queued or running work. A cloud provider may finish or charge for an already-submitted request. Completed jobs keep their terminal state. |
+| GET /api/storage | Count and combined bytes of WineWood outputs |
+| DELETE /api/media/{id} | Permanently deletes the identified WineWood output. Removing a history entry is a separate desktop action. |
+
+Job records live in one backend process. Up to 256 terminal records are retained for up to an hour. A restart clears them. Output files persist until explicitly deleted. The local pool admits five jobs, including the active render. The cloud pool admits eight jobs and runs two at once. A full queue returns 429 and Retry-After. The one-hour deadline includes queue time. The synchronous /api/generate route remains available.
+
+Results include requestedSeed, nullable effectiveSeed, model when known, and measured output dimensions or duration. The legacy seed field repeats the request. Local graph quality and enhancement apply only to compatible recipes. Document context is used during refinement when rag is enabled. The desktop handles agent selection and prompt-review preferences.
+
+Errors include detail for legacy clients and error with code, message, service, retryable, requestId and optional retryAfter. Correlate the request ID with generation events in the API log. Open /docs for per-route request and response schemas.
+
+The launcher installs backend/requirements.lock when the lock changes, binds to loopback, and lets active jobs and downloads finish before an update restart. Regenerate the lock with the uv command in its header. To update generated desktop types, install the locked backend dependencies, run npm ci --prefix tools/contracts and node tools/contracts/generate.mjs. The Windows and Linux CI jobs check the generated file and build the desktop frontend.
+
+For an opt-in live smoke test, start WineWood and a dedicated ComfyUI instance, set WINEWOOD_SMOKE_IMAGE_MODEL to a local image model ID returned by discovery, and run python -m unittest backend.test_live. It generates one image, verifies decoding, tests cancellation and removes its WineWood outputs. ComfyUI manages its own input uploads, intermediates and saved files.
 
 ## Manual acceptance test
 
@@ -65,7 +89,7 @@ For a short instrumental test use this body instead.
 {"kind":"music","modelId":"ace-step","prompt":"Quiet piano","refined":"Gentle piano improvisation","settings":{"sound":"music","length":30},"seed":42}
 ```
 
-Open the returned mediaUrl under http://127.0.0.1:8000 and check the PNG or FLAC. Send an optional jobId of your own with /api/generate and poll GET /api/progress/{jobId} meanwhile. It returns stage (waiting, loading, reading, creating, finishing or cloud) with value and max for the current step count, read from the ComfyUI websocket. If that stream is unavailable the generation still runs and only the stage detail is missing. Record the checkpoint, elapsed time, peak VRAM, and any ComfyUI error. GET /api/health checks the API process. GET /api/models queries the gateway.
+Open the returned mediaUrl under http://127.0.0.1:8000 and check the PNG or FLAC. Record the checkpoint, elapsed time, peak VRAM, and any ComfyUI error. GET /api/health checks the API process. GET /api/models queries the gateway.
 
 To test in the browser run npm install then npm run dev in the repository root. Use Settings to choose cloud or local, review and edit the prompt, generate, then reopen the result in Recent. Test cancelling while ComfyUI is running. WineWood polls ComfyUI history during the open request and requests targeted cancellation on disconnect. Use a current ComfyUI with prompt-specific interrupt support.
 

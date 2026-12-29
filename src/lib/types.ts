@@ -49,6 +49,12 @@ export interface Creation {
   modelId: string
   settings: Settings
   seed: number
+  requestedSeed?: number
+  effectiveSeed?: number | null
+  model?: string | null
+  width?: number | null
+  height?: number | null
+  duration?: number | null
   at: number
   saved: boolean
 }

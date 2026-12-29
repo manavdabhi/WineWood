@@ -29,30 +29,39 @@ def fit(data, seconds):
     try:
         with soundfile.SoundFile(io.BytesIO(data)) as song:
             rate, most = song.samplerate, seconds * song.samplerate
+            if not 0 < rate <= 192000 or not 0 < song.channels <= 8 or song.frames <= 0:
+                raise ValueError("Invalid audio stream")
             if song.frames <= most + rate:
+                decoded = sum(len(block) for block in song.blocks(BLOCK, dtype="float32"))
+                if decoded != song.frames:
+                    raise ValueError("Incomplete audio stream")
                 return data
-            sound = song.read(most, dtype="float32", always_2d=True)
             subtype = song.subtype if song.format == "FLAC" else "PCM_16"
-    except soundfile.SoundFileError:
-        return data
-    fade = min(2 * rate, len(sound))
-    sound[-fade:] *= numpy.linspace(1, 0, fade, dtype="float32")[:, None]
-    out = io.BytesIO()
-    soundfile.write(out, sound, rate, format="FLAC", subtype=subtype)
-    return out.getvalue()
+            fade = min(2 * rate, most)
+            offset = 0
+            out = io.BytesIO()
+            with soundfile.SoundFile(out, "w", rate, song.channels, format="FLAC", subtype=subtype) as dest:
+                for block in song.blocks(BLOCK, frames=most, dtype="float32", always_2d=True):
+                    positions = numpy.arange(offset, offset + len(block))
+                    gain = numpy.clip((most - 1 - positions) / max(1, fade - 1), 0, 1)
+                    dest.write(block * gain[:, None])
+                    offset += len(block)
+            if offset != most:
+                raise ValueError("Incomplete audio stream")
+            return out.getvalue()
+    except soundfile.SoundFileError as exc:
+        raise ValueError("Invalid audio stream") from exc
 
 
-def convert(path, kind):
+def convert(path, kind, destination):
     """The file at path as png, jpg, webp, mp3, wav or flac."""
-    out = io.BytesIO()
     if kind in IMAGES:
         with Image.open(path) as image:
-            image.convert("RGB").save(out, {"jpg": "JPEG"}.get(kind, kind.upper()),
+            image.convert("RGB").save(destination, {"jpg": "JPEG"}.get(kind, kind.upper()),
                                       **({} if kind == "png" else {"quality": 95}))
-        return out.getvalue()
+        return
     options = {"mp3": {"bitrate_mode": "CONSTANT", "compression_level": 0.0}, "wav": {"subtype": "PCM_16"}, "flac": {}}[kind]
     with soundfile.SoundFile(path) as song, soundfile.SoundFile(
-            out, "w", song.samplerate, song.channels, format=kind.upper(), **options) as copy:
+            destination, "w", song.samplerate, song.channels, format=kind.upper(), **options) as copy:
         for block in song.blocks(BLOCK, dtype="float32"):  # In pieces, because long songs are large.
             copy.write(block)
-    return out.getvalue()

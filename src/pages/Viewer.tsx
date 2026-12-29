@@ -56,7 +56,9 @@ export function Viewer({ c, list, onGo, onClose }: { c: Creation; list: Creation
             {c.lyrics && <Text title="Lyrics" text={c.lyrics} copy="Copy lyrics" lyrics />}
             <dl><div><dt>Made</dt><dd>{new Date(c.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</dd></div>
               <div><dt>Agent</dt><dd>{agentById(c.agentId).name}</dd></div>
-              <div><dt>Model</dt><dd>{modelName(c.modelId)}</dd></div>
+              <div><dt>Model</dt><dd>{c.model ?? modelName(c.modelId)}</dd></div>
+              {c.requestedSeed !== undefined && <div><dt>Effective seed</dt><dd>{c.effectiveSeed ?? 'Unreported'}</dd></div>}
+              {c.duration != null && <div><dt>Duration</dt><dd>{c.duration.toFixed(1)} s</dd></div>}
               {image && <div><dt>Size</dt><dd>{w} × {h}</dd></div>}</dl>
           </div>
           <footer>

@@ -4,13 +4,16 @@ import json
 import math
 from pathlib import Path
 import subprocess
+from functools import lru_cache
 
 import httpx
 import psutil
 
 from . import recipes, sizes
+from .limits import download
 
 
+@lru_cache(maxsize=1)
 def device():
     info = {"ram": round(psutil.virtual_memory().total / 2**30, 1),
             "gpu": None, "vram": None}
@@ -27,7 +30,7 @@ def device():
 
 
 async def read(client, url):
-    return (await client.get(url, timeout=6)).raise_for_status().json()
+    return (await download(client, "GET", url, limit=8_000_000, timeout=6)).raise_for_status().json()
 
 
 async def ollama(client, url):
@@ -78,21 +81,27 @@ def rows(files):
 WORKFLOWS = Path(__file__).with_name("workflows")
 
 
-def templates():
+def templates(errors=None):
     # Only allow workflows installed on disk by the machine owner.
     for path in sorted(WORKFLOWS.glob("*.json")):
         try:
             graph = json.loads(path.read_text(encoding="utf-8-sig"))
-            if not isinstance(graph, dict):
-                continue
-            output = next((key for key, node in graph.items() if isinstance(node, dict)
-                           and node.get("class_type") in ("SaveImage", "SaveAudio")), None)
-            if not output or '"$prompt"' not in json.dumps(graph):
-                continue
+            if not isinstance(graph, dict) or not graph or not all(
+                    isinstance(n, dict) and isinstance(n.get("class_type"), str)
+                    and isinstance(n.get("inputs"), dict) for n in graph.values()):
+                raise ValueError("Each node needs class_type and inputs.")
+            outputs = [k for k,n in graph.items() if n["class_type"] in ("SaveImage", "SaveAudio")]
+            if len(outputs) != 1:
+                raise ValueError("Choose exactly one save node.")
+            tokens = {v for n in graph.values() for v in n["inputs"].values() if isinstance(v, str) and v.startswith("$")}
+            if "$prompt" not in tokens or tokens - {"$prompt","$seed","$width","$height","$lyrics","$duration"}:
+                raise ValueError("Missing or unknown workflow placeholder.")
+            output = outputs[0]
             kind = "image" if graph[output]["class_type"] == "SaveImage" else "music"
             yield "workflow:"+path.stem, kind, graph, output
-        except (OSError, ValueError):
-            continue
+        except (OSError, ValueError) as exc:
+            if errors is not None:
+                errors.append(f"{path.name}: {exc}")
 
 
 def bind(graph, req):
@@ -116,6 +125,7 @@ async def discover(local, comfy):
             ollama(client, local), installed(client, comfy), read(client, comfy+"/system_stats"),
             asyncio.to_thread(device), return_exceptions=True)
     errors = []
+    services = {"ollama": not isinstance(tags, Exception), "comfy": not isinstance(files, Exception)}
     if isinstance(tags, Exception):
         tags = []
         errors.append("Cannot reach Ollama or read its model list.")
@@ -124,13 +134,14 @@ async def discover(local, comfy):
         errors.append("Cannot read ComfyUI checkpoints. Check the server and checkpoint loader.")
     if isinstance(hardware, Exception):
         hardware = dict(gpu=None, ram=None, vram=None)
-    if isinstance(stats, dict):
+    hardware = dict(hardware)
+    if isinstance(stats, dict) and isinstance(stats.get("devices"), list):
         for dev in stats.get("devices", []):
-            if dev.get("type") in ("cuda", "hip") and dev.get("vram_total"):
+            if isinstance(dev, dict) and dev.get("type") in ("cuda", "hip") and dev.get("vram_total"):
                 hardware.update(gpu=dev.get("name"), vram=round(dev["vram_total"]/2**30, 1))
                 break
     tags += rows(files)
-    for uid, kind, _, _ in templates():
+    for uid, kind, _, _ in templates(errors):
         tags.append(dict(id=uid, name=uid.split(":", 1)[1], kind=kind, memory=None,
                          workflow="Custom ComfyUI", photos=False, pixels=sizes.AREA["custom"][1]))
-    return dict(models=tags, device=hardware, errors=errors)
+    return dict(models=tags, device=hardware, errors=errors, services=services)

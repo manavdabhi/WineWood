@@ -12,7 +12,6 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
 JOBS: dict[str, dict] = {}
-KEEP = 50
 
 
 def report(job, stage, value=0, total=0):
@@ -21,8 +20,7 @@ def report(job, stage, value=0, total=0):
         return
     JOBS.pop(job, None)
     JOBS[job] = {"stage": stage, "value": value, "max": total}
-    while len(JOBS) > KEEP:
-        JOBS.pop(next(iter(JOBS)))
+
 
 
 def stage_of(class_type):
@@ -79,12 +77,13 @@ async def watch(comfy, job, graph):
     try:
         with contextlib.suppress(WebSocketException, OSError, TimeoutError, ValueError):
             socket = await connect("ws" + comfy.removeprefix("http") + "/ws?clientId=" + client_id,
-                                   open_timeout=3, close_timeout=1, max_size=None, proxy=None)
+                                   open_timeout=3, close_timeout=1, max_size=8_000_000, proxy=None)
             task = asyncio.create_task(listen(socket, job, graph))
         yield client_id
     finally:
         if task:
             task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         if socket:
             with contextlib.suppress(WebSocketException, OSError, TimeoutError):
                 await socket.close()

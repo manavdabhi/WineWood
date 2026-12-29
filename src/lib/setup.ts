@@ -1,4 +1,4 @@
-import { call, listModels } from './engine'
+import { ApiError, call, listModels } from './engine'
 import { isCloud, type Catalog } from './models'
 import type { Kind } from './types'
 
@@ -11,21 +11,24 @@ export type Cloud = 'unknown' | 'ok' | 'empty' | 'closed' | 'badkey' | 'error'
 
 export const askHelper = (signal: AbortSignal) => call<Helper>('/setup', signal).catch(() => null)
 /** Saves a key or address, which the API uses at once. Returns what went wrong, or '' when it is saved. */
-export const tellHelper = (body: { key: string } | { comfy: true }) =>
+export const tellHelper = (body: { operation: 'set_gateway_key'; key: string; destination?: string } | { operation: 'remove_gateway_key' | 'connect_comfy' }) =>
   call<Helper>('/setup', AbortSignal.timeout(20_000), body).then(() => '', (e: Error) => e.message)
 
 /** Asks the API whether FreeLLMAPI answers it. */
 export const askCloud = (signal: AbortSignal): Promise<{ cloud: Cloud; list: string[] }> =>
-  listModels(signal).then(({ models }) => {
-    const list = models.filter(m => m !== 'auto')
-    return { cloud: list.some(m => !/^(auto|fusion)\b/.test(m)) ? 'ok' as const : 'empty' as const, list }
-  }, (e: Error) => ({ list: [], cloud: /connection failed/.test(e.message) ? 'closed' as const : /\(40[13]\)/.test(e.message) ? 'badkey' as const : /No available/.test(e.message) ? 'empty' as const : /^Cannot reach/.test(e.message) ? 'unknown' as const : 'error' as const }))
+  listModels(signal).then(({ models, entries }) => {
+    const list = (entries ?? models.map(id => ({id, capabilities: []}))).filter(e => !e.capabilities?.length || e.capabilities.some(c => c === 'chat' || c === 'structured_output')).map(e => e.id).filter(id => id !== 'auto')
+    return { cloud: models.some(m => !/^(auto|fusion)\b/.test(m)) ? 'ok' as const : 'empty' as const, list }
+  }, (e: unknown) => {
+    const states: Record<string, Cloud> = { provider_unavailable: 'closed', provider_auth: 'badkey', provider_denied: 'badkey', offline: 'unknown' }
+    return { list: [], cloud: e instanceof ApiError ? states[e.code] ?? 'error' : 'error' }
+  })
 
 /** Keys sometimes get pasted where a model name belongs. */
 export const looksLikeKey = (s: string) => /^(cf[a-z]{2}_|sk-|freellmapi-|hf_|gsk_|AIza|bearer\s)/i.test(s.trim())
 
 /** The API version these screens need. Raise it together with VERSION in backend/fresh.py. */
-const API = 5
+const API = 6
 const outdated = ({ catalog, off }: Known) => !off && (catalog.version ?? 0) < API
 
 export type ServiceId = 'api' | 'ollama' | 'gateway' | 'comfy'
@@ -40,9 +43,9 @@ const some = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`
 export function services(known: Known): Record<ServiceId, Service> {
   const { catalog, off, cloud, helper } = known, old = outdated(known)
   const count = (k: Kind | 'llm') => catalog.models.filter(m => m.kind === k && m.workflow !== 'unsupported').length
-  const down = (name: string) => off || catalog.errors.some(e => e.includes(name))
+  const down = (name: string) => off || catalog.services?.[name] === false
   const llms = count('llm'), images = count('image'), songs = count('music')
-  const ollamaUp = !down('Ollama'), comfyUp = !down('ComfyUI')
+  const ollamaUp = !down('ollama'), comfyUp = !down('comfy')
   const open = cloud === 'ok' || cloud === 'empty' || cloud === 'badkey' || !!helper?.gateway.found
   const accepted = cloud === 'ok' || cloud === 'empty'
   return {

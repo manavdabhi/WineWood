@@ -20,9 +20,9 @@ function CloudName({ kind }: { kind: Kind }) {
 }
 
 export function Models() {
-  const { catalog, scanning, spec, model, pick, llm, ollama, setMenu } = useApp()
+  const { catalog, scanning, recheck, spec, model, pick, llm, ollama, setMenu } = useApp()
   return <div className="inner">
-    <div className="title"><div><h1>Models</h1><p>{scanning ? 'Checking hardware and installed models…' : spec}</p></div></div>
+    <div className="title"><div><h1>Models</h1><p>{scanning ? 'Checking hardware and installed models…' : spec}</p></div><button className="pill" onClick={recheck}>Refresh</button></div>
     {catalog.errors.map(e => <p role="status" key={e}>{e}</p>)}
     <section className="card block">
       <h2>FreeLLMAPI · Cloud</h2>
