@@ -12,9 +12,9 @@ export type Page = 'home' | 'library' | 'recent' | 'agents' | 'models' | 'settin
 export type Job =
   | { stage: 'refining'; req: Request }
   | { stage: 'check'; req: Request; refined: Refined; attempt: number }
-  | { stage: 'making'; req: Request; id: string; checked: boolean; progress: Progress }
+  | { stage: 'making'; req: Request; id: string; checked: boolean; progress: Progress; refined: string; lyrics?: string }
   | { stage: 'done'; creation: Creation; fresh?: boolean }
-  | { stage: 'failed'; req: Request; message: string }
+  | { stage: 'failed'; req: Request; message: string; refined?: string; lyrics?: string }
 
 interface Prefs {
   theme: Theme
@@ -77,7 +77,9 @@ function useStore() {
 
   useEffect(() => { save('ww.prefs', prefs); document.documentElement.dataset.ww = prefs.theme; document.documentElement.toggleAttribute('data-still', !prefs.motion) }, [prefs])
   useEffect(() => save('ww.creations', creations), [creations])
-  useEffect(() => save('ww.draft', prompt), [prompt])
+  // The prompt leaves the box while it is being worked on, but a reload should still find it.
+  const draft = prompt || (job && job.stage !== 'done' ? job.req.prompt : '')
+  useEffect(() => save('ww.draft', draft), [draft])
   useEffect(() => {
     const c = new AbortController()
     setScanning(true)
@@ -132,9 +134,15 @@ function useStore() {
   }
 
   const start = () => { abort.current?.abort(); const c = new AbortController(); abort.current = c; return c.signal }
-  const cancel = useCallback(() => { abort.current?.abort(); setJob(null) }, [])
-  const failed = (req: Request, signal: AbortSignal) => (e: unknown) => {
-    if (!signal.aborted) setJob({ stage: 'failed', req, message: e instanceof Error ? e.message : String(e) })
+  /** Hands an unfinished prompt back to the box, unless something new is already typed there. */
+  const putBack = () => {
+    if (!job || job.stage === 'done') return
+    setPrompt(p => p || job.req.prompt)
+    setFiles(f => (f.length ? f : job.req.attachments))
+  }
+  const cancel = () => { abort.current?.abort(); putBack(); setJob(null) }
+  const failed = (req: Request, signal: AbortSignal, refined?: string, lyrics?: string) => (e: unknown) => {
+    if (!signal.aborted) setJob({ stage: 'failed', req, refined, lyrics, message: e instanceof Error ? e.message : String(e) })
   }
 
   /** Asks how a job is going for as long as it is the one being made. */
@@ -153,7 +161,7 @@ function useStore() {
     setPage('home')
     const id = crypto.randomUUID()
     try {
-      setJob(j => ({ stage: 'making', req, id, checked: j?.stage === 'check', progress: { stage: 'waiting', value: 0, max: 0 } }))
+      setJob(j => ({ stage: 'making', req, id, checked: j?.stage === 'check', progress: { stage: 'waiting', value: 0, max: 0 }, refined, lyrics }))
       making.current = id
       void follow(id, signal)
       const output = await engine.generate(req, refined, lyrics, seed, id, signal)
@@ -161,7 +169,7 @@ function useStore() {
       const creation: Creation = { ...output, kind: req.kind, prompt: req.prompt, refined, lyrics, agentId: req.agentId, modelId: req.modelId, settings: req.settings, seed, at: Date.now(), saved: false }
       setCreations(c => [creation, ...c])
       setJob({ stage: 'done', creation, fresh: true })
-    } catch (e) { failed(req, signal)(e) } finally { if (making.current === id) making.current = '' }
+    } catch (e) { failed(req, signal, refined, lyrics)(e) } finally { if (making.current === id) making.current = '' }
   }
   const refine = async (req: Request, attempt: number) => {
     if (req.llm === 'local' && !ready(req.provider ?? '', 'llm')) return
@@ -175,16 +183,21 @@ function useStore() {
   const submit = () => {
     if (!prompt.trim()) return
     if (!ready(prefs.model[kind], kind, !!photoMode)) return
+    if (settings.refine && prefs.llm === 'local' && !ready(prefs.localModel, 'llm')) return
     const req: Request = { kind, prompt, llm: prefs.llm, provider: prefs.llm === 'local' ? prefs.localModel : prefs.provider, agentId: prefs.agent[kind], modelId: prefs.model[kind], settings, photoMode, attachments: files }
+    setPrompt(''); setFiles([])
     if (settings.refine) void refine(req, 0)
     else void make(req, prompt.trim(), kind === 'music' && settings.sound !== 'music' ? prompt.trim() : undefined)
   }
+
+  /** Goes on from the step that failed. */
+  const retry = ({ req, refined, lyrics }: Extract<Job, { stage: 'failed' }>) => void (refined ? make(req, refined, lyrics) : refine(req, 0))
 
   return {
     ...prefs, set, setTheme, setSettings, page, setPage, prompt, setPrompt, files, setFiles, setMode, photoMode, job, creations, notice, setNotice,
     catalog, spec, link, scanning, reload, pending, setPending, accept, pick, cloudImage,
     pendingText: pending ? [warning(pending, device), details(pending), spec].join(' ') : '',
-    submit, refine, make, cancel,
+    submit, refine, make, retry, cancel,
     pickAgent: (id: string) => {
       const a = AGENTS.find(x => x.id === id)!
       setPrefs(o => ({ ...o, kind: a.kind, agent: { ...o.agent, [a.kind]: id } }))
@@ -195,7 +208,7 @@ function useStore() {
       cancel(); setPrompt(c.prompt); setFiles([]); setPage('home')
       setPrefs(o => ({ ...o, kind: c.kind, settings: c.settings, agent: { ...o.agent, [c.kind]: c.agentId }, model: { ...o.model, [c.kind]: c.modelId } }))
     },
-    open: (c: Creation) => { abort.current?.abort(); setJob({ stage: 'done', creation: c }); setPage('home') },
+    open: (c: Creation) => { abort.current?.abort(); putBack(); setJob({ stage: 'done', creation: c }); setPage('home') },
     toggleSaved: (id: string) => setCreations(cs => cs.map(c => (c.id === id ? { ...c, saved: !c.saved } : c))),
     remove: (id: string) => {
       setCreations(cs => cs.filter(c => c.id !== id))

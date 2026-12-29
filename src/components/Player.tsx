@@ -1,5 +1,5 @@
 import { Pause, Play } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { agentById } from '../lib/agents'
 import { RATE, synth } from '../lib/synth'
 import type { Creation } from '../lib/types'
@@ -8,8 +8,31 @@ const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60))
 const BARS = 90
 
 export function Player({ c }: { c: Creation }) {
-  if (c.mediaUrl) return <audio controls src={c.mediaUrl} style={{ width: '100%' }} />
+  if (c.mediaUrl) return <Song src={c.mediaUrl} />
   return <SamplePlayer c={c} />
+}
+
+function Song({ src }: { src: string }) {
+  const audio = useRef<HTMLAudioElement>(null)
+  const [playing, setPlaying] = useState(false), [pos, setPos] = useState(0), [total, setTotal] = useState(0), [bad, setBad] = useState(false)
+  useEffect(() => {
+    if (!playing) return
+    let id = 0
+    const tick = () => { setPos(audio.current?.currentTime ?? 0); id = requestAnimationFrame(tick) }
+    id = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(id)
+  }, [playing])
+  const toggle = () => { const a = audio.current!; if (a.paused) a.play().catch(() => setBad(true)); else a.pause() }
+  return (
+    <div className={playing ? 'song on' : 'song'}>
+      <audio ref={audio} src={src} preload="metadata" onLoadedMetadata={e => setTotal(e.currentTarget.duration)} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPos(0)} onError={() => setBad(true)} />
+      <button className="playbtn" aria-label={playing ? 'Pause' : 'Play'} disabled={bad} onClick={toggle}>{playing ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" />}</button>
+      {bad ? <span>This song could not be opened</span> : <>
+        <input type="range" aria-label="Position" aria-valuetext={`${clock(pos)} of ${clock(total)}`} min={0} max={total || 1} step={0.1} value={pos} style={{ '--at': `${total ? (pos / total) * 100 : 0}%` } as CSSProperties}
+          onChange={e => { audio.current!.currentTime = +e.target.value; setPos(+e.target.value) }} />
+        <time>{clock(pos)} / {clock(total)}</time></>}
+    </div>
+  )
 }
 
 function SamplePlayer({ c }: { c: Creation }) {
