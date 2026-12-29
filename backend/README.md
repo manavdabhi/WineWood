@@ -35,7 +35,9 @@ The graphs are built in Python. No JSON import is needed. Compare with the upstr
 
 **Cloud refinement** uses an OpenAI-compatible gateway. FASTLLM_URL overrides FREELLMAPI_URL and defaults to http://127.0.0.1:3001. Use the root or /v1 URL. FASTLLM_KEY overrides FREELLMAPI_API_KEY. Settings lists IDs returned by /v1/models?available=true. Auto chooses the first ID. Choose a chat model able to return JSON. The gateway receives the brief, settings and enabled text excerpts. Refinement does not send photos. GET /api/setup reports whether the gateway and ComfyUI answer. POST /api/setup with {"key": "..."} checks a gateway key, saves it as FASTLLM_KEY in .env and uses it without a restart; {"comfy": true} finds ComfyUI on another port and saves COMFY_URL. Keys are never returned.
 
-**Image size** is settings.resolution as "WIDTH × HEIGHT", from 256 pixels a side up to 12 megapixels. sizes.py picks the size to draw at: up to 4 megapixels for HiDream, about 1 for SDXL and cloud models, and a small first pass followed by a second one at about 1 megapixel for SD 1.x. The result is then resized to exactly what was asked. Cloud providers that only make 1024x1024 get a second request for that, and the shape is trimmed out of it.
+**Image size** is settings.resolution as "WIDTH × HEIGHT", from 256 pixels a side up to 12 megapixels. sizes.py picks the size to draw at: up to 4 megapixels for HiDream, about 1 for SDXL and cloud models, and a small first pass followed by a second one at about 1 megapixel for SD 1.x. The result is then resized to exactly what was asked. For cloud:auto and any ratio but square, the models in SHAPED are tried first because they draw the shape they are asked for. If none is available, the gateway picks one and the shape is trimmed out of a square.
+
+**Updates:** started by start.cmd, the API ends with code 75 when its files change and nothing is being made, and start.cmd starts it again. /api/health reports current. Raise VERSION in fresh.py together with API in src/lib/setup.ts when the interface needs something new.
 
 ## Manual acceptance test
 

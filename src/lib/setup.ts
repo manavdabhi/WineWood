@@ -24,6 +24,10 @@ export const askCloud = (signal: AbortSignal): Promise<{ cloud: Cloud; list: str
 /** Keys sometimes get pasted where a model name belongs. */
 export const looksLikeKey = (s: string) => /^(cf[a-z]{2}_|sk-|freellmapi-|hf_|gsk_|AIza|bearer\s)/i.test(s.trim())
 
+/** The API version these screens need. Raise it together with VERSION in backend/fresh.py. */
+const API = 2
+const outdated = ({ catalog, off }: Known) => !off && (catalog.version ?? 0) < API
+
 export type ServiceId = 'api' | 'ollama' | 'gateway' | 'comfy'
 export interface Step { text: string; done: boolean; links?: [string, string][]; copy?: string; part?: 'key' | 'comfy' }
 export interface Service { id: ServiceId; name: string; does: string; ok: boolean; now: string; steps: Step[] }
@@ -33,7 +37,8 @@ export interface Known { catalog: Catalog; off: boolean; cloud: Cloud; helper: H
 
 const some = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`
 
-export function services({ catalog, off, cloud, helper }: Known): Record<ServiceId, Service> {
+export function services(known: Known): Record<ServiceId, Service> {
+  const { catalog, off, cloud, helper } = known, old = outdated(known)
   const count = (k: Kind | 'llm') => catalog.models.filter(m => m.kind === k && m.workflow !== 'unsupported').length
   const down = (name: string) => off || catalog.errors.some(e => e.includes(name))
   const llms = count('llm'), images = count('image'), songs = count('music')
@@ -42,8 +47,8 @@ export function services({ catalog, off, cloud, helper }: Known): Record<Service
   const accepted = cloud === 'ok' || cloud === 'empty'
   return {
     api: {
-      id: 'api', name: 'WineWood API', does: 'Runs everything behind this window', ok: !off, now: off ? 'Not running' : 'Running',
-      steps: [
+      id: 'api', name: 'WineWood API', does: 'Runs everything behind this window', ok: !off && !old, now: off ? 'Not running' : old ? 'Out of date' : 'Running',
+      steps: old ? [{ text: 'WineWood was updated, but the old API is still running. Double-click Run WineWood.bat again and it is replaced for you.', done: false }] : [
         { text: 'Close WineWood and its black windows, then double-click Run WineWood.bat. The first start takes a few minutes.', done: !off },
         { text: 'If its window says Python was not found, install Python 3.12, tick “Add python.exe to PATH”, and start again.', done: !off, links: [['Get Python', 'https://www.python.org/downloads/']] },
       ],
@@ -79,7 +84,7 @@ export function services({ catalog, off, cloud, helper }: Known): Record<Service
 /** Everything that would stop this prompt from becoming an image or a song, in the order to fix it. */
 export function missing(known: Known, want: { kind: Kind; refine: boolean; llm: 'local' | 'api'; ollama: string; model: string }): Missing[] {
   const all = services(known), has = (k: Kind | 'llm', id: string) => known.catalog.models.some(m => m.kind === k && m.id === id)
-  if (known.off) return [all.api]
+  if (known.off || outdated(known)) return [all.api]
   const list: Missing[] = [], cloudBad = known.cloud !== 'ok' && known.cloud !== 'unknown'
   if (want.refine && want.llm === 'local') {
     if (!all.ollama.ok) list.push(all.ollama)

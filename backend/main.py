@@ -1,6 +1,7 @@
 """Run one Uvicorn worker on loopback. ComfyUI is dedicated to WineWood."""
 import asyncio
 import base64
+import contextlib
 import io
 import json
 import os
@@ -19,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import catalog, progress, setup, sizes
+from . import catalog, fresh, progress, setup, sizes
 from .graphs import image_graph, music_graph, sd_graph
 
 ROOT = Path(__file__).resolve().parent
@@ -30,7 +31,18 @@ LOCAL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:9b")
 ORIGINS = ["http://localhost:1420", "http://127.0.0.1:1420", "tauri://localhost",
            "http://tauri.localhost", "https://tauri.localhost", "http://localhost:8000", "http://127.0.0.1:8000"]
-app = FastAPI(title="WineWood")
+
+
+@contextlib.asynccontextmanager
+async def lifespan(app):
+    # Only start.cmd can start it again, so only then may it end by itself.
+    task = asyncio.create_task(fresh.watch()) if os.getenv("WINEWOOD_RESTART") else None
+    yield
+    if task:
+        task.cancel()
+
+
+app = FastAPI(title="WineWood", lifespan=lifespan)
 gpu = asyncio.Lock()
 
 
@@ -47,7 +59,12 @@ class Guard:
                 reply = JSONResponse({"detail": "Origin denied"}, 403)
             elif int(headers.get("content-length", 0)) > 30_000_000:
                 reply = JSONResponse({"detail": "Attachments exceed request size"}, 413)
-        await reply(scope, receive, send)
+        working = scope["type"] == "http" and scope["method"] == "POST"
+        fresh.busy += working
+        try:
+            await reply(scope, receive, send)
+        finally:
+            fresh.busy -= working
 
 
 app.add_middleware(Guard)
@@ -133,7 +150,7 @@ async def malformed(request, exc):
 @app.get("/api/health")
 async def health():
     return {"status": "ok", "gateway": "OpenAI-compatible",
-            "catalog": "/api/models/local"}
+            "catalog": "/api/models/local", "current": fresh.stamp() == fresh.STARTED}
 
 
 GATEWAY = os.getenv("FASTLLM_URL", os.getenv("FREELLMAPI_URL", "http://127.0.0.1:3001")).rstrip("/")
@@ -175,7 +192,7 @@ async def change_setup(change: SetupChange):
 
 @app.get("/api/models/local")
 async def local_models():
-    return await catalog.discover(LOCAL, COMFY)
+    return await catalog.discover(LOCAL, COMFY) | {"version": fresh.VERSION}
 
 
 @app.get("/api/models")
@@ -356,31 +373,51 @@ async def save_output(data, image, req):
     return {"id": str(uid), "mediaUrl": f"/api/media/{uid}", "seed": req.seed}
 
 
+# Cloudflare models that draw the shape they are asked for, cheapest first. FLUX.1 Schnell, which automatic
+# routing often picks, only makes squares. A gateway without one of these refuses its name at once.
+SHAPED = ("@cf/black-forest-labs/flux-2-klein-4b", "@cf/black-forest-labs/flux-2-klein-9b", "@cf/leonardo/lucid-origin")
+
+
 async def cloud_image(req):
     size = sizes.wanted(req.settings)
-    body = {"prompt": req.refined, "size": "{}x{}".format(*sizes.drawn(size, "cloud")),
-            "response_format": "b64_json", "n": 1}
-    model = req.modelId.removeprefix("cloud:")
-    if model:
-        body["model"] = model
+    shape, square = "{}x{}".format(*sizes.drawn(size, "cloud")), "1024x1024"
+    body = {"prompt": req.refined, "response_format": "b64_json", "n": 1}
     if req.photos:
         body["image"] = [base64.b64encode(await run_in_threadpool(photo_bytes, p)).decode()
                          for p in req.photos]
         body["prompt"] = f"Photo mode: {req.photoMode}. {req.refined}"
+    model = req.modelId.removeprefix("cloud:")
+    tries = [(model, shape)]
+    if shape != square:
+        if not model and not req.photos:
+            tries = [(name, shape) for name in SHAPED] + tries
+        tries.append((model, square))  # Some providers refuse every other size.
+    spare = error = None
     async with httpx.AsyncClient(timeout=300, trust_env=False) as client:
-        try:
-            response = await post(client, GATEWAY+"/images/generations", headers=AUTH, json=body)
-        except httpx.HTTPStatusError as e:
-            if e.response.status_code not in (400, 422) or body["size"] == "1024x1024":
-                raise
-            # Some providers only make squares. The shape is trimmed out of one below.
-            response = await post(client, GATEWAY+"/images/generations", headers=AUTH, json=body | {"size": "1024x1024"})
-        try:
-            data = await run_in_threadpool(photo_bytes, response.json()["data"][0]["b64_json"])
-        except (KeyError, IndexError, TypeError, HTTPException) as exc:
-            raise HTTPException(502, "FreeLLMAPI returned no usable image") from exc
-        data = await run_in_threadpool(sizes.finish, data, size)
-        return await save_output(data, True, req)
+        for name, asked in tries:
+            if spare and (name not in SHAPED or asked == square):
+                break  # A square is already here. Another one would not be any wider.
+            try:
+                response = await post(client, GATEWAY+"/images/generations", headers=AUTH,
+                                      json=body | {"size": asked} | ({"model": name} if name else {}))
+                data = await run_in_threadpool(photo_bytes, response.json()["data"][0]["b64_json"])
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code in (401, 403) or (name == model and e.response.status_code not in (400, 422)):
+                    raise
+                error = e
+                continue
+            except (KeyError, IndexError, TypeError, HTTPException) as e:
+                error = HTTPException(502, "FreeLLMAPI returned no usable image")
+                error.__cause__ = e
+                continue
+            if sizes.fits(data, size):
+                spare = data
+                break
+            spare = spare or data
+    if not spare:
+        raise error
+    # Whatever is left over at the sides or the top is trimmed, so the ratio always holds.
+    return await save_output(await run_in_threadpool(sizes.finish, spare, size), True, req)
 
 
 @app.post("/api/generate")

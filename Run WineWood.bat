@@ -46,9 +46,9 @@ node tools\open.mjs
 exit /b 0
 
 :api
-rem The API server runs in its own small window. Leave it alone if it is already up.
+rem The API server runs in its own small window. It is left alone if it is up and not out of date.
 if not exist "backend\start.cmd" exit /b 0
-node -e "fetch('http://127.0.0.1:8000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+node tools\api.mjs
 if not errorlevel 1 exit /b 0
 python -c "import sys;sys.exit(sys.version_info<(3,11))" >nul 2>nul
 if errorlevel 1 goto :nopython

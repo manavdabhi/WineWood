@@ -49,6 +49,7 @@ Open **Settings**. The **Setup** part shows what is running and what is missing,
 | `src/components/Setup.tsx` | The Setup cards in Settings and the list shown when something is missing |
 | `src/pages/Viewer.tsx` | Looking at one saved image or song inside the Library |
 | `backend/setup.py` | Finds FreeLLMAPI and ComfyUI, checks the key and saves it in `backend/.env` |
+| `backend/fresh.py`, `tools/api.mjs` | Notice when the API is older than its files, for example after `git pull`, and start the new one |
 | `src/lib/sizes.ts`, `backend/sizes.py` | Ratio and quality, and the size each model draws at before the picture is brought to the chosen one |
 | `src/lib/agents.ts` | The 15 image agents and 14 song agents |
 | `src/lib/models.ts` | The models, their memory needs, and which jobs each one can do |

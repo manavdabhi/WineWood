@@ -34,6 +34,12 @@ def drawn(size, kind, step=64):
     return scale(size, min(max(size[0] * size[1], low), high), step)
 
 
+def fits(data, size):
+    """Whether a picture has about this shape already."""
+    with Image.open(io.BytesIO(data)) as image:
+        return abs(image.width * size[1] / (image.height * size[0]) - 1) < .1
+
+
 def finish(data, size):
     """The PNG at exactly this size. What sticks out is trimmed evenly, nothing is stretched."""
     with Image.open(io.BytesIO(data)) as image:

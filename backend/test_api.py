@@ -47,11 +47,15 @@ class Pipeline(unittest.TestCase):
         if path == "/system_stats":
             return httpx.Response(200, json={"devices":[{"type":"cuda","vram_total":6*2**30}]})
         if path == "/v1/images/generations":
-            self.assertEqual(json.loads(request.content)["model"], "art")
-            self.asked = getattr(self, "asked", []) + [json.loads(request.content)["size"]]
-            if getattr(self, "squares_only", False) and self.asked[-1] != "1024x1024":
+            sent = json.loads(request.content)
+            size, model = sent["size"], sent.get("model", "auto")
+            self.asked = getattr(self, "asked", []) + [(model.split("/")[-1], size)]
+            if model in main.SHAPED and model not in getattr(self, "shaped", []):
+                return httpx.Response(400, json={"error": {"message": "Unknown image model"}})
+            if getattr(self, "squares_only", False) and size != "1024x1024":
                 return httpx.Response(400, json={"error": "size"})
-            return httpx.Response(200, json={"data":[{"b64_json":base64.b64encode(png(1024, 1024)).decode()}]})
+            made = tuple(map(int, size.split("x"))) if model in main.SHAPED else (1024, 1024)
+            return httpx.Response(200, json={"data":[{"b64_json":base64.b64encode(png(*made)).decode()}]})
         if path in ("/api/chat", "/api/generate"):
             self.assertEqual(json.loads(request.content)["model"], getattr(self, "selected", main.MODEL))
         if path == "/v1/models":
@@ -182,10 +186,38 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(self.picture(modelId="cloud:art", **shape(2560, 1440)), (2560, 1440))
         self.squares_only = True
         self.assertEqual(self.picture(modelId="cloud:art", **shape(2560, 1440)), (2560, 1440))
-        self.assertEqual(self.asked, ["1344x768", "1344x768", "1024x1024"])
+        self.assertEqual(self.asked, [("art", "1344x768"), ("art", "1344x768"), ("art", "1024x1024")])
         for bad in ["100 × 100", "9999 × 9999", "wide"]:
             r = self.client.post("/api/generate", json=dict(self.req, refined="a", seed=1, settings={"resolution": bad}))
             self.assertEqual(r.status_code, 422)
+
+    def test_automatic_cloud_model_draws_the_shape(self):
+        wide, tall = ({"modelId": "cloud:", "settings": {"resolution": r}} for r in ("1280 × 720", "1080 × 1920"))
+        self.shaped = [main.SHAPED[1]]
+        self.assertEqual(self.picture(**wide), (1280, 720))
+        self.assertEqual(self.picture(**tall), (1080, 1920))
+        self.assertEqual(self.asked[:2], [("flux-2-klein-4b", "1344x768"), ("flux-2-klein-9b", "1344x768")])
+        self.assertEqual(self.asked[3], ("flux-2-klein-9b", "768x1344"))
+        # None of them there: one square, trimmed. No second one is paid for.
+        self.shaped, self.asked = [], []
+        self.assertEqual(self.picture(**wide), (1280, 720))
+        self.assertEqual([m for m, _ in self.asked], ["flux-2-klein-4b", "flux-2-klein-9b", "lucid-origin", "auto"])
+        self.asked = []
+        self.assertEqual(self.picture(modelId="cloud:", settings={"resolution": "1080 × 1080"}), (1080, 1080))
+        self.assertEqual(self.asked, [("auto", "1024x1024")])
+
+    def test_updated_files_end_the_api(self):
+        fresh, ended = main.fresh, []
+        self.assertTrue(self.client.get("/api/health").json()["current"])
+        self.assertEqual(self.client.get("/api/models/local").json()["version"], fresh.VERSION)
+        with patch.object(fresh, "stamp", lambda: {"new": 1}):
+            self.assertFalse(self.client.get("/api/health").json()["current"])
+            with patch.object(fresh, "busy", 1), self.assertRaises(TimeoutError):
+                asyncio.run(asyncio.wait_for(fresh.watch(ended.append, .01), .2))
+            asyncio.run(asyncio.wait_for(fresh.watch(ended.append, .01), 2))
+        self.assertEqual(ended, [fresh.AGAIN])
+        with self.assertRaises(TimeoutError):
+            asyncio.run(asyncio.wait_for(fresh.watch(ended.append, .01), .2))
 
     def test_setup(self):
         env = Path(self.temp.name)/".env"

@@ -1,6 +1,6 @@
 import { ArrowLeft, Bookmark, ChevronLeft, ChevronRight, Download } from 'lucide-react'
 import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react'
-import { Art, Wave } from '../components/Art'
+import { Art, useTrueSize, Wave } from '../components/Art'
 import { Copy } from '../components/Copy'
 import { Player } from '../components/Player'
 import { agentById } from '../lib/agents'
@@ -33,7 +33,7 @@ export function Viewer({ c, list, onGo, onClose }: { c: Creation; list: Creation
     addEventListener('keydown', key)
     return () => removeEventListener('keydown', key)
   })
-  const [w, h] = c.settings.resolution.split(' × ').map(Number), image = c.kind === 'image'
+  const { w, h, onLoadCapture } = useTrueSize(c), image = c.kind === 'image'
   return (
     <div className={`viewer ${c.kind}`} ref={top} tabIndex={-1} aria-label={c.prompt}>
       <header className="viewer-top">
@@ -44,7 +44,7 @@ export function Viewer({ c, list, onGo, onClose }: { c: Creation; list: Creation
         <div className="exhibit">
           {image ? <>
             <div className="aura" aria-hidden="true"><Art c={c} w={96} h={96} /></div>
-            <div className="hang"><div className="pic sized" style={{ '--r': w / h } as CSSProperties}><Art c={c} w={900} h={Math.round((900 * h) / w)} /></div></div>
+            <div className="hang"><div className="pic sized" onLoadCapture={onLoadCapture} style={{ '--r': w / h } as CSSProperties}><Art c={c} w={900} h={Math.round((900 * h) / w)} /></div></div>
           </> : <div className="record"><Wave seed={c.seed} bars={72} /><Player c={c} /></div>}
           {list.length > 1 && <><button className="turnpage prev" aria-label="Previous" onClick={() => go(-1)}><ChevronLeft size={24} /></button><button className="turnpage next" aria-label="Next" onClick={() => go(1)}><ChevronRight size={24} /></button></>}
         </div>
@@ -56,7 +56,7 @@ export function Viewer({ c, list, onGo, onClose }: { c: Creation; list: Creation
             <dl><div><dt>Made</dt><dd>{new Date(c.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</dd></div>
               <div><dt>Agent</dt><dd>{agentById(c.agentId).name}</dd></div>
               <div><dt>Model</dt><dd>{modelName(c.modelId)}</dd></div>
-              <div><dt>{image ? 'Size' : 'Sound'}</dt><dd>{image ? c.settings.resolution : { both: 'Voice and music', music: 'Music only', voice: 'Voice only' }[c.settings.sound]}</dd></div></dl>
+              <div><dt>{image ? 'Size' : 'Sound'}</dt><dd>{image ? `${w} × ${h}` : { both: 'Voice and music', music: 'Music only', voice: 'Voice only' }[c.settings.sound]}</dd></div></dl>
           </div>
           <footer>
             <button className="pill" onClick={() => app.toggleSaved(c.id)}><Bookmark size={15} fill="currentColor" />Remove from library</button>

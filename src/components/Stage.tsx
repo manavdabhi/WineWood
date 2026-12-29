@@ -3,7 +3,7 @@ import { useState, type CSSProperties, type ReactNode } from 'react'
 import { modelName } from '../lib/models'
 import type { Attachment, Creation, Kind, Refined, Settings } from '../lib/types'
 import { useApp, useCreation, type Job } from '../store'
-import { Art } from './Art'
+import { Art, useTrueSize } from './Art'
 import { Player } from './Player'
 
 const ratio = (s: Settings) => { const [w, h] = s.resolution.split(' × ').map(Number); return w / h }
@@ -77,14 +77,14 @@ function CheckPrompt({ job }: { job: Extract<Job, { stage: 'check' }> }) {
 
 function Result({ creation }: { creation: Creation }) {
   const app = useApp()
-  const c = useCreation(creation.id) ?? creation, r = ratio(c.settings)
+  const c = useCreation(creation.id) ?? creation, { w, h, onLoadCapture } = useTrueSize(c), r = w / h
   return (
     <Frame name={`result ${c.kind}`} label="Result" onClose={app.cancel}
-      view={c.kind === 'image' ? <div className="pic sized" style={{ '--r': r } as CSSProperties}><Art c={c} w={Math.round(900 * Math.min(1, r))} h={Math.round(900 / Math.max(1, r))} /></div>
+      view={c.kind === 'image' ? <div className="pic sized" onLoadCapture={onLoadCapture} style={{ '--r': r } as CSSProperties}><Art c={c} w={Math.round(900 * Math.min(1, r))} h={Math.round(900 / Math.max(1, r))} /></div>
         : <Dream kind="music" settings={c.settings} awake={false} />}
       caption={c.kind === 'music' && <Player c={c} />}
       words={<><Yours prompt={c.prompt} /><Told text={c.refined === c.prompt ? undefined : c.refined} lyrics={c.lyrics} />
-        <p className="meta">{modelName(c.modelId)}, {c.kind === 'image' ? c.settings.resolution : { both: 'voice and music', music: 'music only', voice: 'voice only' }[c.settings.sound]}{!c.mediaUrl && <i>Sample result</i>}</p></>}
+        <p className="meta">{modelName(c.modelId)}, {c.kind === 'image' ? `${w} × ${h}` : { both: 'voice and music', music: 'music only', voice: 'voice only' }[c.settings.sound]}{!c.mediaUrl && <i>Sample result</i>}</p></>}
       foot={<>
         <button className="icon" title={c.saved ? 'Remove from library' : 'Keep in library'} aria-label={c.saved ? 'Remove from library' : 'Keep in library'} aria-pressed={c.saved} onClick={() => app.toggleSaved(c.id)}><Bookmark size={17} fill={c.saved ? 'currentColor' : 'none'} /></button>
         {c.mediaUrl && <button className="pill" onClick={() => app.saveFile(c)}><Download size={15} />Save to gallery</button>}
