@@ -40,6 +40,8 @@ npm run tauri build
 
 Open **Settings**. The **Setup** part shows what is running and what is missing, with a link or a step for each. Paste your FreeLLMAPI key there and press **Connect**: WineWood checks it, keeps it on your computer in `backend/.env`, and uses it right away. You do not have to edit any file. If something is missing when you press Generate, WineWood lists it first and keeps your prompt.
 
+**Music without a big graphics card:** choose **Music**, open **Model** beside the prompt and pick **ACE-Step 1.5** under Hugging Face. It needs a free Hugging Face key of the type Read, added in Settings. Free accounts get a few minutes of computing time a day.
+
 ## Where things are
 
 | Path | What it holds |
@@ -48,7 +50,8 @@ Open **Settings**. The **Setup** part shows what is running and what is missing,
 | `src/lib/setup.ts` | What is running, what is missing for the current choice, and the steps to fix it |
 | `src/components/Setup.tsx` | The Setup cards in Settings and the list shown when something is missing |
 | `src/pages/Viewer.tsx` | Looking at one saved image or song inside the Library |
-| `backend/setup.py` | Finds FreeLLMAPI and ComfyUI, checks the key and saves it in `backend/.env` |
+| `backend/setup.py` | Finds FreeLLMAPI and ComfyUI, checks keys and saves them in `backend/.env` |
+| `backend/songs.py` | Makes music with ACE-Step 1.5 on Hugging Face, using your own free key |
 | `backend/fresh.py`, `tools/api.mjs` | Notice when the API is older than its files, for example after `git pull`, and start the new one |
 | `src/lib/sizes.ts`, `backend/sizes.py` | Ratio and quality, and the size each model draws at before the picture is brought to the chosen one |
 | `src/lib/agents.ts` | The 15 image agents and 14 song agents |

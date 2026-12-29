@@ -17,9 +17,17 @@ export interface Catalog {
   errors: string[]
   /** Missing from an API older than this. */
   version?: number
+  /** A Hugging Face key is saved. */
+  hf?: boolean
 }
 
+/** The free music model on Hugging Face. */
+export const HF_MUSIC = 'hf:ace-step'
+/** Made in the cloud, not by ComfyUI. */
+export const isCloud = (id: string) => /^(cloud|hf):/.test(id)
+
 export function modelName(id: string) {
+  if (id === HF_MUSIC) return 'Hugging Face · ACE-Step'
   if (id.startsWith('cloud:')) return 'FreeLLMAPI · ' + (id.slice(6) || 'Auto')
   if (id === 'hidream-o1') return 'HiDream-O1'
   if (id === 'ace-step') return 'ACE-Step'

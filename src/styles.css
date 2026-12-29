@@ -412,3 +412,4 @@ mark { background: var(--mark); color: inherit; border-radius: 5px; padding: 1px
 @media (max-height: 660px) { .check { min-height: 310px; } .yours.short { -webkit-line-clamp: 2; } .stage .yours { font-size: 15.5px; } }
 @media (max-height: 640px) and (min-width: 881px) { .home { padding-bottom: 2vh; } .hero { margin-bottom: 18px; } .hero h1 { font-size: 46px; } .brand { margin-bottom: 12px; } .sidebar { padding-top: 18px; } .sidebar nav button { height: 36px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+.line:has(> input) > label { flex: 0 1 230px; } .line:has(> input) > .pill { min-width: 104px; justify-content: center; }

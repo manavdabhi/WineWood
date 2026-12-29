@@ -4,7 +4,7 @@ import { AGENTS } from './lib/agents'
 import { hardware } from './lib/desktop'
 import { engine, jobProgress, localModels } from './lib/engine'
 import { keep } from './lib/keep'
-import { warning, details, type Catalog, type Model } from './lib/models'
+import { warning, details, type Catalog, type Model, isCloud } from './lib/models'
 import { newSeed } from './lib/rng'
 import { sized } from './lib/sizes'
 import { askCloud, askHelper, looksLikeKey, missing as findMissing, type Cloud, type Helper } from './lib/setup'
@@ -52,6 +52,7 @@ function loadPrefs(): Prefs {
   const p = load<Partial<Prefs>>('ww.prefs', {})
   // A key pasted where the cloud model's name goes is not kept.
   if (p.model?.image && looksLikeKey(p.model.image.replace(/^cloud:/, ''))) p.model.image = 'cloud:'
+  if (p.model?.music === 'cloud:' || (p.model?.music?.startsWith('cloud:') && looksLikeKey(p.model.music.slice(6)))) p.model.music = ''
   return { ...DEFAULTS, ...p, provider: ['Claude', 'GPT', 'Gemini', 'Other'].includes(p.provider ?? '') ? '' : p.provider ?? '', agent: { ...DEFAULTS.agent, ...p.agent }, model: { ...DEFAULTS.model, ...p.model }, settings: sized({ ...DEFAULTS.settings, ...(p.settings && { ratio: undefined, size: undefined }), ...p.settings }) }
 }
 
@@ -161,9 +162,10 @@ function useStore() {
     if (warning(m, device)) setPending(m)
     else accept(m)
   }
-  const cloudImage = (id: string) => setPrefs(o => ({ ...o, model: { ...o.model, image: 'cloud:' + id.trim() } }))
+  /** Chooses a model that is not on this computer. */
+  const useModel = (k: Kind, id: string) => setPrefs(o => ({ ...o, model: { ...o.model, [k]: id } }))
   const ready = (id: string, k: Model['kind'], photos = false) => {
-    if (k === 'image' && id.startsWith('cloud:')) return true
+    if (k !== 'llm' && isCloud(id)) return true
     if (scanning) { setNotice('Checking local hardware and models. Please wait.'); return false }
     const m = catalog.models.find(x => x.kind === k && x.id === id)
     if (!m || m.workflow === 'unsupported' || (photos && !m.photos)) {
@@ -240,7 +242,7 @@ function useStore() {
 
   return {
     ...prefs, set, setTheme, setSettings, page, setPage, prompt, setPrompt, files, setFiles, setMode, photoMode, job, creations, notice, setNotice,
-    catalog, spec, link, scanning, known, missing, cloud, cloudModels, helper, recheck, blocked, setBlocked, menu, setMenu: (m: 'refiner' | 'model' | null) => { if (m) setPage('home'); setMenu(m) }, pending, setPending, accept, pick, cloudImage,
+    catalog, spec, link, scanning, known, missing, cloud, cloudModels, helper, recheck, blocked, setBlocked, menu, setMenu: (m: 'refiner' | 'model' | null) => { if (m) setPage('home'); setMenu(m) }, pending, setPending, accept, pick, useModel,
     pendingText: pending ? [warning(pending, device), details(pending), spec].join(' ') : '',
     submit, refine, make, retry, cancel,
     pickAgent: (id: string) => {

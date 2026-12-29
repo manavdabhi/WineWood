@@ -51,12 +51,14 @@ def image_graph(job, photos):
     return graph
 
 
+MODE = {"music": "instrumental", "voice": "a cappella, isolated vocals", "both": "vocals and instruments"}
+
+
 def music_graph(job):
     s = job.settings
-    mode = {"music": "instrumental", "voice": "a cappella, isolated vocals", "both": "vocals and instruments"}
     return {
         "1": node("CheckpointLoaderSimple", ckpt_name=os.getenv("ACE_CHECKPOINT", "ace_step_1.5_turbo_aio.safetensors")),
-        "2": node("TextEncodeAceStepAudio1.5", clip=["1", 1], tags=f"{job.refined}, {mode[s.sound]}",
+        "2": node("TextEncodeAceStepAudio1.5", clip=["1", 1], tags=f"{job.refined}, {MODE[s.sound]}",
                   lyrics="[Instrumental]" if s.sound == "music" else job.lyrics or "",
                   seed=job.seed, bpm=120, duration=s.length, timesignature="4",
                   language=LANG.get(s.language.replace(" ", "_"), "unknown"), keyscale="C major",

@@ -1,6 +1,6 @@
 import { ChevronDown, Settings as Gear, Zap } from 'lucide-react'
 import { useId, type ReactNode } from 'react'
-import { LANGUAGES } from '../lib/models'
+import { HF_MUSIC, LANGUAGES } from '../lib/models'
 import { RATIOS, SIZES } from '../lib/sizes'
 import type { Settings, Sound } from '../lib/types'
 import { useApp } from '../store'
@@ -33,7 +33,7 @@ export function SettingsPanel({ open, onToggle }: { open: boolean; onToggle: () 
       <button className="head" aria-expanded={open} onClick={onToggle}>
         <Gear size={18} /><b>Generation Settings</b>
         {kind === 'image' && <small className="dims" title={enlarged ? 'The model draws it smaller, then WineWood enlarges it to this size.' : 'The size of the finished image'}>{s.resolution}{enlarged && ', enlarged'}</small>}
-        <span className="power"><Zap size={15} fill="currentColor" strokeWidth={0} /><small>Powered by</small>{model[kind].startsWith('cloud:') ? 'FreeLLMAPI images' : llm === 'api' && s.refine ? 'FreeLLMAPI + ComfyUI' : 'Local models'}<i className={`dot ${link}`} /></span>
+        <span className="power"><Zap size={15} fill="currentColor" strokeWidth={0} /><small>Powered by</small>{model[kind] === HF_MUSIC ? 'Hugging Face music' : model[kind].startsWith('cloud:') ? `FreeLLMAPI ${kind === 'image' ? 'images' : 'music'}` : llm === 'api' && s.refine ? 'FreeLLMAPI + ComfyUI' : 'Local models'}<i className={`dot ${link}`} /></span>
         <ChevronDown size={17} className="chev" />
       </button>
       <div className="fold" inert={!open}><div>

@@ -1,7 +1,7 @@
 import { Check, ChevronDown, Box, WandSparkles } from 'lucide-react'
 import { useEffect } from 'react'
 import { AGENTS, agentById } from '../lib/agents'
-import { details, modelName, warning } from '../lib/models'
+import { HF_MUSIC, details, modelName, warning } from '../lib/models'
 import { useApp } from '../store'
 import { usePopover } from './usePopover'
 
@@ -64,7 +64,7 @@ export function RefinerPicker() {
 }
 
 export function ModelPicker() {
-  const { kind, model, pick, catalog, scanning, setPage, photoMode, cloudImage, cloud } = useApp()
+  const { kind, model, pick, catalog, scanning, setPage, photoMode, useModel, cloud } = useApp()
   const { open, setOpen, ref, shown, menu } = usePopover()
   useAsked('model', setOpen)
   const local = catalog.models.filter(m => m.kind === kind), now = model[kind], web = now.startsWith('cloud:')
@@ -78,8 +78,14 @@ export function ModelPicker() {
         <h3>On this computer, with ComfyUI</h3>
         {local.map(m => <Row key={m.id} on={m.id === now} name={m.name} note={details(m)} disabled={m.workflow === 'unsupported' || (!!photoMode && !m.photos)} onPick={() => { pick(m); done() }} />)}
         {!local.length && (scanning ? <p className="none">Looking for models…</p> : <SetUp text={`No ${kind} models found`} onGo={setUp} />)}
+        {kind === 'music' && <><h3>In the cloud, with Hugging Face</h3>
+          <Row on={now === HF_MUSIC} name="ACE-Step 1.5" note="Free every day. Songs with voice, or music only" onPick={() => { useModel('music', HF_MUSIC); done() }} />
+          {!scanning && !catalog.hf && <SetUp text="Needs your free key" onGo={setUp} />}
+          <h3>In the cloud, with FreeLLMAPI</h3>
+          {web ? <Row on name={now.slice(6)} note="The one you named in Models" onPick={done} /> : <Row on={false} name="Another music model" note="Name it in Models first" onPick={() => { done(); setPage('models') }} />}
+          {web && cloud !== 'ok' && cloud !== 'unknown' && <SetUp text="Not connected yet" onGo={setUp} />}</>}
         {kind === 'image' && <><h3>In the cloud, with FreeLLMAPI</h3>
-          <Row on={web && now === 'cloud:'} name="Auto" note="Sends your prompt and photos to the cloud" onPick={() => { cloudImage(''); done() }} />
+          <Row on={web && now === 'cloud:'} name="Auto" note="Sends your prompt and photos to the cloud" onPick={() => { useModel('image', 'cloud:'); done() }} />
           {web && now !== 'cloud:' && <Row on name={now.slice(6)} note="The one you named in Models" onPick={done} />}
           {cloud !== 'ok' && cloud !== 'unknown' && <SetUp text="Not connected yet" onGo={setUp} />}</>}
         <button className="link" onClick={() => { done(); setPage('models') }}>All models</button>

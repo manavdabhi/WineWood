@@ -1,29 +1,31 @@
-import { AudioLines, Check, ChevronDown, Cloud, Cpu, ExternalLink, KeyRound, Palette, PartyPopper, Play, Server, type LucideIcon } from 'lucide-react'
+import { AudioLines, AudioWaveform, Check, ChevronDown, Cloud, Cpu, ExternalLink, KeyRound, Palette, PartyPopper, Play, Server, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { HF_MUSIC } from '../lib/models'
 import { tellHelper, type Service, type ServiceId, type Step } from '../lib/setup'
 import { useApp } from '../store'
 import { Copy } from './Copy'
 
-const ICON: Record<ServiceId, LucideIcon> = { api: Server, ollama: Cpu, gateway: Cloud, comfy: Palette }
+const ICON: Record<ServiceId, LucideIcon> = { api: Server, ollama: Cpu, gateway: Cloud, comfy: Palette, hf: AudioWaveform }
 
-/** The one key WineWood needs. The API keeps it on this computer and never shows it again. */
-function KeyForm() {
-  const { helper, cloud, recheck } = useApp()
+/** A key for FreeLLMAPI or Hugging Face. The API keeps it on this computer and never shows it again. */
+function KeyForm({ hub }: { hub?: boolean }) {
+  const { helper, cloud, catalog, recheck } = useApp()
   const [key, setKey] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState(''), [change, setChange] = useState(false)
   if (!helper) return <p className="tip">Close WineWood and open it again to add the key here.</p>
   const tell = async (value: string) => {
     setBusy(true); setError('')
-    const wrong = await tellHelper({ key: value })
+    const wrong = await tellHelper(hub ? { hf: value } : { key: value })
     setBusy(false); setError(wrong)
     if (!wrong) { setKey(''); setChange(false); recheck() }
   }
-  if (helper.gateway.key && (cloud === 'ok' || cloud === 'empty') && !change) return (
-    <div className="kept"><KeyRound size={15} /><span>Key ending in <b>{helper.gateway.end}</b></span>
+  const saved = hub ? catalog.hf && helper.hf : (cloud === 'ok' || cloud === 'empty') && helper.gateway
+  if (saved && saved.key && !change) return (
+    <div className="kept"><KeyRound size={15} /><span>Key ending in <b>{saved.end}</b></span>
       <button className="link" onClick={() => setChange(true)}>Change</button><button className="link" disabled={busy} onClick={() => void tell('')}>Remove</button></div>
   )
   return (
     <form className="keyform" onSubmit={(e: FormEvent) => { e.preventDefault(); if (key.trim() && !busy) void tell(key) }}>
-      <input type="password" autoComplete="off" spellCheck={false} aria-label="FreeLLMAPI key" placeholder="freellmapi-…" value={key} onChange={e => { setKey(e.target.value); setError('') }} />
+      <input type="password" autoComplete="off" spellCheck={false} aria-label={hub ? 'Hugging Face key' : 'FreeLLMAPI key'} placeholder={hub ? 'hf_…' : 'freellmapi-…'} value={key} onChange={e => { setKey(e.target.value); setError('') }} />
       <button className="primary" disabled={!key.trim() || busy}>{busy ? 'Checking…' : 'Connect'}</button>
       {error && <p role="alert">{error}</p>}
     </form>
@@ -42,7 +44,7 @@ const StepRow = ({ s, n }: { s: Step; n: number }) => (
     <div><p>{s.text}</p>
       {s.copy && !s.done && <div className="command"><code>{s.copy}</code><Copy text={s.copy} label="Copy" /></div>}
       {s.links && !s.done && <div className="links">{s.links.map(([label, href]) => <a key={href} className="pill" href={href} target="_blank" rel="noreferrer">{label}<ExternalLink size={13} /></a>)}</div>}
-      {s.part === 'key' && <KeyForm />}{s.part === 'comfy' && <ComfyConnect />}</div>
+      {s.part === 'key' && <KeyForm />}{s.part === 'hf' && <KeyForm hub />}{s.part === 'comfy' && <ComfyConnect />}</div>
   </li>
 )
 
@@ -81,7 +83,8 @@ export function MissingDialog() {
             <span className="who"><b>{m.id === 'refiner' ? 'Choose a prompt refiner' : `Choose ${m.kind === 'image' ? 'an image' : 'a music'} model`}</b><small>{m.id === 'refiner' ? 'It improves your prompt before the image or music is made' : 'It makes the result'}</small></span>
             <button className="primary" onClick={() => leave(() => app.setMenu(m.id))}>Choose</button></div></li>))}</ul>
         <footer>
-          {missing.some(m => m.id === 'comfy') && kind === 'image' && <button className="link" onClick={() => app.cloudImage('')}>Use cloud images instead</button>}
+          {missing.some(m => m.id === 'comfy') && kind === 'image' && <button className="link" onClick={() => app.useModel('image', 'cloud:')}>Use cloud images instead</button>}
+          {missing.some(m => m.id === 'comfy') && kind === 'music' && <button className="link" onClick={() => app.useModel('music', HF_MUSIC)}>Make music in the cloud instead</button>}
           {missing.some(m => m.id === 'gateway' || m.id === 'ollama') && app.settings.refine && !(app.model[kind].startsWith('cloud:') && app.llm === 'api') && <button className="link" onClick={() => app.setSettings({ refine: false })}>Skip refining</button>}
           <button className="pill" onClick={() => leave()}>{n ? 'Not now' : 'Close'}</button>
           {!n && <button className="primary" autoFocus onClick={() => leave(app.submit)}><Play size={16} fill="currentColor" />Generate</button>}

@@ -21,8 +21,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import catalog, fresh, progress, setup, sizes
-from .graphs import image_graph, music_graph, sd_graph
+from . import catalog, fresh, progress, setup, sizes, songs
+from .graphs import MODE, image_graph, music_graph, sd_graph
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
@@ -120,8 +120,12 @@ class Generation(Input):
     @model_validator(mode="after")
     def validate_model(self):
         if self.modelId.startswith("cloud:"):
-            if self.kind != "image":
-                raise ValueError("FreeLLMAPI image generation requires image mode")
+            # Left to choose, FreeLLMAPI would read the prompt aloud instead of making music.
+            if self.kind == "music" and self.modelId == "cloud:":
+                raise ValueError("Name the FreeLLMAPI music model first")
+        elif self.modelId == "hf:ace-step":
+            if self.kind != "music":
+                raise ValueError("This model only makes music")
         elif not self.modelId.startswith(("comfy:", "workflow:")) and self.modelId != {"image":"hidream-o1","music":"ace-step"}[self.kind]:
             raise ValueError("Choose an installed checkpoint")
         expected = {None: 0, "edit": 1, "merge": 2, "reference": 2}[self.photoMode]
@@ -184,26 +188,33 @@ GATEWAY = os.getenv("FASTLLM_URL", os.getenv("FREELLMAPI_URL", "http://127.0.0.1
 if not GATEWAY.endswith("/v1"):
     GATEWAY += "/v1"
 KEY = os.getenv("FASTLLM_KEY") or os.getenv("FREELLMAPI_API_KEY")
+HF_KEY = os.getenv("HF_TOKEN")
 AUTH = {"Authorization": f"Bearer {KEY}"} if KEY else {}
 
 
 class SetupChange(BaseModel):
     key: str | None = Field(default=None, max_length=400)
     comfy: bool = False
+    hf: str | None = Field(default=None, max_length=400)
 
 
 @app.get("/api/setup")
 async def setup_status():
-    return await setup.status(GATEWAY, KEY, COMFY)
+    return await setup.status(GATEWAY, KEY, COMFY) | {"hf": {"key": bool(HF_KEY), "end": (HF_KEY or "")[-4:]}}
 
 
 @app.post("/api/setup")
 async def change_setup(change: SetupChange):
-    """Save a FreeLLMAPI key or the ComfyUI address in .env and use it right away. Keys are never sent back."""
-    global GATEWAY, KEY, AUTH, COMFY
+    """Save a key or the ComfyUI address in .env and use it right away. Keys are never sent back."""
+    global GATEWAY, KEY, AUTH, COMFY, HF_KEY
     try:
         if change.comfy:
             COMFY = await setup.add_comfy()
+        elif change.hf:
+            HF_KEY = await setup.add_hf(change.hf)
+        elif change.hf is not None:
+            setup.store(HF_TOKEN="")
+            HF_KEY = None
         elif change.key:
             GATEWAY, KEY = await setup.add_key(change.key, GATEWAY)
         else:
@@ -219,7 +230,7 @@ async def change_setup(change: SetupChange):
 
 @app.get("/api/models/local")
 async def local_models():
-    return await catalog.discover(LOCAL, COMFY) | {"version": fresh.VERSION}
+    return await catalog.discover(LOCAL, COMFY) | {"version": fresh.VERSION, "hf": bool(HF_KEY)}
 
 
 @app.get("/api/models")
@@ -395,7 +406,7 @@ async def render(client, req, request):
 async def save_output(data, image, req):
     OUT.mkdir(exist_ok=True)
     uid = uuid4()
-    path = OUT / (str(uid) + (".png" if image else ".flac"))
+    path = OUT / (str(uid) + (".png" if image else songs.suffix(data) or ".flac"))
     await run_in_threadpool(path.write_bytes, data)
     return {"id": str(uid), "mediaUrl": f"/api/media/{uid}", "seed": req.seed}
 
@@ -449,11 +460,34 @@ async def cloud_image(req):
     return await save_output(await run_in_threadpool(sizes.finish, spare, size), True, req)
 
 
+async def cloud_music(req):
+    """A music model the person named. FreeLLMAPI has no address for music, so it goes where its audio models are."""
+    async with httpx.AsyncClient(timeout=600, trust_env=False) as client:
+        response = await post(client, GATEWAY+"/audio/speech", headers=AUTH, json={
+            "model": req.modelId.removeprefix("cloud:"), "voice": "alloy", "response_format": "flac",
+            "input": f"{req.refined}, {MODE[req.settings.sound]}" + (f"\n\nLyrics:\n{req.lyrics}" if req.lyrics else "")})
+    if not songs.suffix(response.content):
+        raise HTTPException(502, "FreeLLMAPI returned no usable audio")
+    return await save_output(response.content, False, req)
+
+
+async def hub_music(req, request):
+    if not HF_KEY:
+        raise HTTPException(422, "Add your Hugging Face key in Settings, under Setup.")
+    try:
+        return await save_output(await songs.make(req, HF_KEY, request.is_disconnected), False, req)
+    except songs.Trouble as e:
+        raise HTTPException(502, str(e)) from e
+
+
 @app.post("/api/generate")
 async def generate(req: Generation, request: Request):
+    if req.modelId.startswith("hf:"):
+        progress.report(req.jobId, "waiting")
+        return await hub_music(req, request)
     if req.modelId.startswith("cloud:"):
         progress.report(req.jobId, "cloud")
-        return await cloud_image(req)
+        return await (cloud_image if req.kind == "image" else cloud_music)(req)
     progress.report(req.jobId, "waiting")
     async with gpu, httpx.AsyncClient(timeout=120, trust_env=False) as client:
         try:
@@ -473,7 +507,8 @@ async def job_progress(job: str):
 
 @app.get("/api/media/{uid}")
 def media(uid: UUID):
-    for suffix, mime in [(".png", "image/png"), (".flac", "audio/flac")]:
+    for suffix, mime in [(".png", "image/png"), (".flac", "audio/flac"), (".mp3", "audio/mpeg"),
+                         (".wav", "audio/wav"), (".ogg", "audio/ogg")]:
         path = OUT / (str(uid) + suffix)
         if path.is_file():
             return FileResponse(path, media_type=mime)

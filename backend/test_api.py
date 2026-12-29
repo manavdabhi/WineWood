@@ -7,6 +7,7 @@ from PIL import Image
 import tempfile
 import unittest
 from pathlib import Path
+import unittest.mock
 from unittest.mock import patch
 
 import httpx
@@ -221,6 +222,87 @@ class Pipeline(unittest.TestCase):
             self.assertIn(said[:20], r.json()["detail"])
             self.assertNotIn("0123456789abcdef", r.text)
             self.assertEqual(len(self.asked), tries)
+
+    def hub(self, events, asked):
+        """A small copy of the music page on Hugging Face."""
+        field = lambda i, label, value, kind="textbox", **more: {"id": i, "type": kind, "props": {"label": label, "value": value} | more}
+        page = {"components": [
+            field(9, None, "kept"), field(1, "Prompt", None), field(2, "Lyrics", None),
+            field(3, "Vocal Language", "unknown", choices=[["unknown", "unknown"], ["hi", "hi"]]),
+            field(4, "Random Seed", True), field(5, "Seed", "-1"), field(6, "Audio Duration (seconds)", -1),
+            field(7, "batch size", 2), field(8, "Audio Format", "mp3"), field(10, None, "hidden", "state")],
+            "dependencies": [{"id": 3, "api_name": "other", "inputs": []},
+                             {"id": 77, "api_name": "generation_wrapper", "inputs": [9, 1, 2, 3, 4, 5, 6, 7, 8, 10]}]}
+        def reply(request):
+            path = request.url.path
+            if path == "/api/whoami-v2":
+                good = request.headers["authorization"] == "Bearer hf_" + "a" * 30
+                return httpx.Response(200 if good else 401, json={})
+            self.assertEqual(request.headers["x-hf-authorization"], "Bearer hf_" + "a" * 30)
+            if path == "/config":
+                return httpx.Response(200, json=page)
+            if path == "/gradio_api/queue/join":
+                asked.append(json.loads(request.content))
+                return httpx.Response(200, json={"event_id": "e"})
+            if path == "/gradio_api/queue/data":
+                return httpx.Response(200, text="".join(f"data: {json.dumps(e)}\n\n" for e in events))
+            return httpx.Response(200, content=b"fLaCsong") if path.endswith("=/tmp/a.flac") else httpx.Response(404)
+        self.handler = reply
+        self.page = page
+        return patch.object(main, "HF_KEY", "hf_" + "a" * 30)
+
+    def test_music_from_hugging_face(self):
+        asked, skip = [], {"__type__": "update"}
+        events = [{"msg": "estimation", "rank": 2}, {"msg": "process_starts"},
+                  {"msg": "progress", "progress_data": [{"progress": .4}]},
+                  {"msg": "process_generating", "success": True, "output": {"data": [["add", [0, "value"], {"path": "/tmp/a.flac"}]]}},
+                  {"msg": "process_completed", "success": True, "output": {"data": [skip, skip]}}]
+        req = dict(kind="music", modelId="hf:ace-step", prompt="song", refined="soft song", lyrics="la la", seed=5, jobId="hub")
+        with self.hub(events, asked):
+            r = self.client.post("/api/generate", json=dict(req, settings={"language": "Hindi", "length": 60}))
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(asked[0]["fn_index"], 77)
+            self.assertEqual(asked[0]["data"], ["kept", "soft song, vocals and instruments", "la la", "hi", False, "5", 60, 1, "flac", None])
+            self.assertEqual(main.progress.JOBS["hub"], {"stage": "cloud", "value": 40, "max": 100})
+            self.assertEqual(self.client.get(r.json()["mediaUrl"]).content, b"fLaCsong")
+            self.client.post("/api/generate", json=dict(req, settings={"sound": "music"}))
+            self.assertEqual(asked[1]["data"][1:4], ["soft song, instrumental", "[Instrumental]", "unknown"])
+            events[:] = [{"msg": "process_completed", "success": False, "output": {"error": "You have exceeded your ZeroGPU runs limit."}}]
+            r = self.client.post("/api/generate", json=req)
+            self.assertEqual((r.status_code, "for today is used up" in r.text), (502, True))
+            del self.page["components"][1]["props"]["label"]
+            self.assertIn("has changed", self.client.post("/api/generate", json=req).text)
+        with patch.object(main, "HF_KEY", None):
+            self.assertIn("Add your Hugging Face key", self.client.post("/api/generate", json=req).text)
+        self.assertEqual(self.client.post("/api/generate", json=dict(req, kind="image")).status_code, 422)
+
+    def test_hugging_face_key(self):
+        env = Path(self.temp.name)/".env"
+        with self.hub([], []), patch.object(main.setup, "FILE", env), patch.object(main, "HF_KEY", None):
+            for bad in ["freellmapi-abc", "hf_" + "b" * 30]:
+                self.assertEqual(self.client.post("/api/setup", json={"hf": bad}).status_code, 422)
+            self.assertFalse(env.exists())
+            with patch.object(main.setup, "status", unittest.mock.AsyncMock(return_value={})):
+                r = self.client.post("/api/setup", json={"hf": " hf_" + "a" * 30 + " "})
+                self.assertEqual(r.json(), {"hf": {"key": True, "end": "aaaa"}})
+                self.assertIn("HF_TOKEN=hf_aaa", env.read_text())
+                self.assertFalse(self.client.post("/api/setup", json={"hf": ""}).json()["hf"]["key"])
+            self.assertNotIn("HF_TOKEN", env.read_text())
+
+    def test_named_gateway_music(self):
+        req = dict(kind="music", modelId="cloud:my-music", prompt="song", refined="soft song", lyrics="la", seed=5)
+        sent = []
+        def reply(request):
+            sent.append((request.url.path, json.loads(request.content)))
+            return httpx.Response(200, content=self.sound)
+        self.handler, self.sound = reply, b"ID3tune"
+        r = self.client.post("/api/generate", json=req)
+        self.assertEqual(sent[0][0], "/v1/audio/speech")
+        self.assertEqual(sent[0][1]["model"], "my-music")
+        self.assertEqual(self.client.get(r.json()["mediaUrl"]).headers["content-type"], "audio/mpeg")
+        self.sound = b"<html>"
+        self.assertEqual(self.client.post("/api/generate", json=req).status_code, 502)
+        self.assertEqual(self.client.post("/api/generate", json=dict(req, modelId="cloud:")).status_code, 422)
 
     def test_updated_files_end_the_api(self):
         fresh, ended = main.fresh, []

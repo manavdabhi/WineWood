@@ -20,7 +20,7 @@ export function SettingsPage() {
       <div className="title"><div><h1>Settings</h1></div></div>
       <section className="card block setup"><h2>Setup</h2>
         <p>{scanning ? 'Checking what is already here…' : missing.length && missing.every(m => !('steps' in m)) ? 'Everything you need is here. You only have to choose your models, beside the prompt on Home.' : missing.length ? 'Something is still missing for what you chose on Home. Open steps show what to do, and tick themselves off.' : 'Everything you chose on Home is ready. The others are only needed if you want to use them.'}</p>
-        <ul>{[all.api, all.gateway, all.ollama, all.comfy].map(s => <ServiceCard key={s.id} s={s} open={!scanning && need[0] === s.id} needed={need.includes(s.id)} />)}</ul></section>
+        <ul>{[all.api, all.gateway, all.hf, all.ollama, all.comfy].map(s => <ServiceCard key={s.id} s={s} open={!scanning && need[0] === s.id} needed={need.includes(s.id)} />)}</ul></section>
       <section className="card block"><h2>Appearance</h2>
         <div className="line"><span>Theme</span><Glide className="seg" role="group" aria-label="Theme"><button className={theme === 'light' ? 'on' : ''} onClick={() => setTheme('light')}>Light</button><button className={theme === 'dark' ? 'on' : ''} onClick={() => setTheme('dark')}>Dark</button></Glide></div>
         <Switch label="Moving background" on={motion} onChange={v => set({ motion: v })} /></section>
