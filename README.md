@@ -63,7 +63,7 @@ Open **Settings**. The **Setup** part shows what is running and what is missing,
 | `src/lib/models.ts` | The models, their memory needs, and which jobs each one can do |
 | `src/store.tsx` | App state, history and the generate flow |
 | `src/components`, `src/pages` | The screens |
-| `src/components/Progress.tsx` | The progress bar on the right, fed by `GET /api/progress/{jobId}` |
+| `src/components/Progress.tsx` | The progress bar on the right, fed by `GET /api/jobs/{jobId}` |
 | `src/components/Backdrop.tsx` | The moving background. It stays still when the system asks for less motion |
 | `src/lib/song.ts` | Reads voice, instrumental and language from the words of the prompt |
 | `src/styles.css` | Light and dark themes. All colors are at the top |

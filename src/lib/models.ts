@@ -19,6 +19,8 @@ export interface Catalog {
   models: Model[]
   device: { gpu: string | null; ram: number | null; vram: number | null }
   errors: string[]
+  services?: Record<string, boolean>
+  offline?: boolean
   /** Missing from an API older than this. */
   version?: number
 }

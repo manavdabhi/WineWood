@@ -13,7 +13,7 @@ function KeyForm() {
   if (!helper) return <p className="tip">Close WineWood and open it again to add the key here.</p>
   const tell = async (value: string) => {
     setBusy(true); setError('')
-    const wrong = await tellHelper({ key: value })
+    const wrong = await tellHelper(value ? { operation: 'set_gateway_key', key: value, destination: helper.gateway.found ?? undefined } : { operation: 'remove_gateway_key' })
     setBusy(false); setError(wrong)
     if (!wrong) { setKey(''); setChange(false); recheck() }
   }
@@ -23,6 +23,7 @@ function KeyForm() {
   )
   return (
     <form className="keyform" onSubmit={(e: FormEvent) => { e.preventDefault(); if (key.trim() && !busy) void tell(key) }}>
+      {helper.gateway.found && <small>Gateway {helper.gateway.found}</small>}
       <input type="password" autoComplete="off" spellCheck={false} aria-label="FreeLLMAPI key" placeholder="freellmapi-…" value={key} onChange={e => { setKey(e.target.value); setError('') }} />
       <button className="primary" disabled={!key.trim() || busy}>{busy ? 'Checking…' : 'Connect'}</button>
       {error && <p role="alert">{error}</p>}
@@ -33,7 +34,7 @@ function KeyForm() {
 function ComfyConnect() {
   const { recheck } = useApp()
   const [error, setError] = useState(''), [busy, setBusy] = useState(false)
-  return <div className="links"><button className="pill" disabled={busy} onClick={async () => { setBusy(true); setError(await tellHelper({ comfy: true })); setBusy(false); recheck() }}>{busy ? 'Connecting…' : 'Connect ComfyUI'}</button>{error && <p role="alert">{error}</p>}</div>
+  return <div className="links"><button className="pill" disabled={busy} onClick={async () => { setBusy(true); setError(await tellHelper({ operation: 'connect_comfy' })); setBusy(false); recheck() }}>{busy ? 'Connecting…' : 'Connect ComfyUI'}</button>{error && <p role="alert">{error}</p>}</div>
 }
 
 const StepRow = ({ s, n }: { s: Step; n: number }) => (

@@ -54,7 +54,7 @@ export function RefinerPicker() {
         {local.map(m => <Row key={m.id} on={here && ollama === m.id} name={m.name} note={!m.memory ? 'Memory needs unknown' : `Needs about ${m.memory} GB${!catalog.device.vram ? '' : warning(m, catalog.device) ? ', may run slowly here' : ', runs well here'}`} onPick={() => { setSettings({ refine: true }); pick(m); done() }} />)}
         {!local.length && (scanning ? <p className="none">Looking for models…</p> : <SetUp text="No Ollama models found" onGo={setUp} />)}
         <h3>In the cloud, with FreeLLMAPI</h3>
-        {cloud === 'ok' || cloud === 'unknown' || there ? <Row on={there && !provider} name="Auto" note="Uses the first one available" onPick={() => web('')} /> : null}
+        {cloud === 'ok' || cloud === 'unknown' || there ? <Row on={there && !provider} name="Auto" note="Uses a model with advertised chat support" onPick={() => web('')} /> : null}
         {cloud === 'ok' ? cloudModels.map(id => <Row key={id} on={there && provider === id} name={id} note="Sends your prompt to the cloud" onPick={() => web(id)} />) : cloud !== 'unknown' && <SetUp text="Not connected yet" onGo={setUp} />}
         <h3>No refining</h3>
         <Row on={!settings.refine} name="Off" note="Uses your prompt exactly as you wrote it" onPick={() => { setSettings({ refine: false }); done() }} />

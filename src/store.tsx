@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { flushSync } from 'react-dom'
 import { AGENTS } from './lib/agents'
 import { hardware } from './lib/desktop'
-import { engine, jobProgress, localModels } from './lib/engine'
+import { engine, ApiError, call, localModels } from './lib/engine'
 import { keep, type Format } from './lib/keep'
 import { warning, details, type Catalog, type Model, isCloud } from './lib/models'
 import { newSeed } from './lib/rng'
@@ -107,7 +107,7 @@ function useStore() {
   const device = catalog.device
   const spec = [device.gpu ?? 'GPU unknown', device.vram ? device.vram.toFixed(1)+' GB VRAM' : 'VRAM unknown',
     device.ram ? device.ram.toFixed(1)+' GB RAM' : 'RAM unknown'].join(' · ')
-  const off = !scanning && !!catalog.errors[0]?.startsWith('Cannot reach WineWood')
+  const off = !scanning && !!catalog.offline
   const known = { catalog, off, cloud, helper }
   const missing = scanning ? [] : findMissing(known, { kind, refine: settings.refine, llm: prefs.llm, ollama: prefs.ollama, model: prefs.model[kind] })
   const link: 'checking' | 'on' | 'partly' | 'off' = scanning ? 'checking' : off ? 'off' : missing.length ? 'partly' : 'on'
@@ -119,7 +119,7 @@ function useStore() {
   pace.current = { wait: link === 'off' ? 2000 : looking ? 4000 : link === 'on' ? 20000 : 8000, busy: job?.stage === 'refining' || job?.stage === 'making' }
   useEffect(() => {
     const c = new AbortController()
-    let timer = 0, running = false, last = 0
+    let timer = 0, running = false, last = 0, refresh = again > 0
     const look = async () => {
       if (running) return
       clearTimeout(timer)
@@ -127,10 +127,10 @@ function useStore() {
         running = true
         const signal = AbortSignal.any([c.signal, AbortSignal.timeout(20000)])
         const [data, h, web, found] = await Promise.all([
-          localModels(signal).catch((e: Error): Catalog => ({ models: [], errors: [e.message], device: NOTHING })),
+          localModels(signal, refresh).catch((e: Error): Catalog => ({ models: [], errors: [e.message], offline: e instanceof ApiError && e.code === 'offline', device: NOTHING })),
           hardware(), askCloud(signal), looking ? askHelper(signal) : null,
         ])
-        running = false; last = Date.now()
+        running = false; refresh = false; last = Date.now()
         if (c.signal.aborted) return
         if (h && !data.device.vram) data.device = { gpu: h.gpu, ram: h.ram_gb, vram: h.vram_gb }
         setCatalog(old => {
@@ -183,7 +183,13 @@ function useStore() {
     setPrompt(p => p || job.req.prompt)
     setFiles(f => (f.length ? f : job.req.attachments))
   }
-  const cancel = () => { abort.current?.abort(); putBack(); setJob(null) }
+  const cancel = () => {
+    abort.current?.abort()
+    if (job?.stage === 'making' && job.req.modelId.startsWith('cloud:'))
+      setNotice('Cancellation requested. The cloud provider may finish a request it already received.')
+    putBack()
+    setJob(null)
+  }
   const failed = (req: Request, signal: AbortSignal, refined?: string, lyrics?: string) => (e: unknown) => {
     if (signal.aborted) return
     recheck()
@@ -191,15 +197,6 @@ function useStore() {
   }
 
   /** Asks how a job is going for as long as it is the one being made. */
-  const making = useRef('')
-  const follow = async (id: string, signal: AbortSignal) => {
-    while (making.current === id && !signal.aborted) {
-      const progress = await jobProgress(id, signal).catch(() => null)
-      if (progress) setJob(j => (j?.stage === 'making' && j.id === id ? { ...j, progress } : j))
-      await new Promise(done => setTimeout(done, 450))
-    }
-  }
-
   /** Size and length always follow Generation Settings as they are now, also for something made or stopped earlier. */
   const current = (req: Request): Request => {
     const { ratio, size, resolution, length } = settings
@@ -214,14 +211,14 @@ function useStore() {
     const id = crypto.randomUUID()
     try {
       setJob(j => ({ stage: 'making', req, id, checked: j?.stage === 'check' || j?.stage === 'refining', progress: { stage: 'waiting', value: 0, max: 0 }, refined, lyrics }))
-      making.current = id
-      void follow(id, signal)
-      const output = await engine.generate(req, refined, lyrics, seed, id, signal)
+      const output = await engine.generate(req, refined, lyrics, seed, id, signal, progress => {
+        setJob(j => j?.stage === 'making' && j.id === id ? { ...j, progress } : j)
+      })
       if (signal.aborted) return
       const creation: Creation = { ...output, kind: req.kind, prompt: req.prompt, refined, lyrics, agentId: req.agentId, modelId: req.modelId, settings: req.settings, seed, at: Date.now(), saved: false }
       setCreations(c => [creation, ...c])
       setJob({ stage: 'done', creation, fresh: true })
-    } catch (e) { failed(req, signal, refined, lyrics)(e) } finally { if (making.current === id) making.current = '' }
+    } catch (e) { failed(req, signal, refined, lyrics)(e) }
   }
   const refine = async (asked: Request, attempt: number) => {
     const req = current(asked)
@@ -277,6 +274,13 @@ function useStore() {
         if (!said) return
         setCreations(cs => cs.map(x => (x.id === c.id ? { ...x, saved: true } : x)))
         setNotice(said)
+      } catch (e) { setNotice((e as Error).message) }
+    },
+    deleteFile: async (id: string) => {
+      try {
+        await call('/media/' + id, AbortSignal.timeout(10000), undefined, 'DELETE')
+        setCreations(cs => cs.filter(c => c.id !== id))
+        setNotice('Local output deleted.')
       } catch (e) { setNotice((e as Error).message) }
     },
     remove: (id: string) => {

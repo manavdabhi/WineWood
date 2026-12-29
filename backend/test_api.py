@@ -7,7 +7,7 @@ from PIL import Image
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import httpx
 from fastapi.testclient import TestClient
@@ -21,13 +21,23 @@ def png(width, height):
     return buf.getvalue()
 
 
+def audio_fixture():
+    out = io.BytesIO()
+    formats.soundfile.write(out, formats.numpy.zeros(8000, dtype="float32"), 8000, format="FLAC")
+    return out.getvalue()
+
+
 class Pipeline(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
+        main.jobs.records.clear()
+        main.progress.JOBS.clear()
+        for cache in (main.cloud_cache, main.setup_cache, main.local_cache):
+            cache.clear()
         self.calls = []
         self.image = True
-        self.fail = False
+        self.ps_unavailable = False
         self.client = TestClient(main.app, base_url="http://localhost")
         self.req = dict(kind="image", modelId="hidream-o1", prompt="city")
         real = httpx.AsyncClient
@@ -68,7 +78,7 @@ class Pipeline(unittest.TestCase):
         if path == "/api/chat":
             return httpx.Response(200, json={"message": {"content": '{"prompt":"city lights"}'}})
         if path == "/api/ps":
-            return httpx.Response(503 if self.fail else 200, json={"models": []})
+            return httpx.Response(503 if self.ps_unavailable else 200, json={"models": []})
         if path == "/prompt":
             self.graph = json.loads(request.content)["prompt"]
             return httpx.Response(200, json={"prompt_id": "pid"})
@@ -79,7 +89,7 @@ class Pipeline(unittest.TestCase):
             item = {"filename": "output", "subfolder": "", "type": "output"}
             return httpx.Response(200, json={"pid": {"outputs": {"13": {key: [item]}}}})
         if path == "/view":
-            return httpx.Response(200, content=png(*getattr(self, "made", (64, 64))) if self.image else b"fLaC")
+            return httpx.Response(200, content=png(*getattr(self, "made", (64, 64))) if self.image else audio_fixture())
         self.assertIn(path, ["/api/generate", "/free", "/queue", "/interrupt"])
         return httpx.Response(200, json={})
 
@@ -99,11 +109,15 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(self.client.get(r.json()["mediaUrl"]).headers["content-type"], "image/png")
 
     def test_failed_unload_blocks_render(self):
-        self.fail = True
-        self.assertEqual(self.client.post("/api/refine", json=dict(self.req, llm="local")).status_code, 502)
+        self.ps_unavailable = True
+        self.assertEqual(self.client.post("/api/refine", json=dict(self.req, llm="local")).status_code, 503)
         r = self.client.post("/api/generate", json=dict(self.req, refined="edited", seed=12))
         self.assertEqual(r.status_code, 503)
         self.assertNotIn("/prompt", self.calls)
+        self.ps_unavailable = False
+        resumed = self.client.post("/api/generate", json=dict(self.req, refined="edited", seed=12))
+        self.assertEqual(resumed.status_code, 200)
+        self.assertEqual(self.calls.count("/api/chat"), 1)
 
     def test_audio(self):
         self.image = False
@@ -111,7 +125,7 @@ class Pipeline(unittest.TestCase):
             seed=5, prompt="song", refined="soft", lyrics="edited", settings={"language":"Hindi"}))
         self.assertEqual(self.graph["2"]["inputs"]["language"], "hi")
         self.assertEqual(self.graph["2"]["inputs"]["lyrics"], "edited")
-        self.assertEqual(self.client.get(r.json()["mediaUrl"]).content, b"fLaC")
+        self.assertEqual(self.client.get(r.json()["mediaUrl"]).content, audio_fixture())
 
     def test_validation(self):
         r = self.client.post("/api/generate", json=dict(self.req, photoMode="merge", refined="a", seed=2))
@@ -209,48 +223,38 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(self.asked, [("auto", "1024x1024")])
 
     def test_cloud_says_why_it_failed(self):
-        for status, said, words, tries in [
-                (400, "All image providers failed (last: Input prompt contains NSFW content).", "safety filter", 2),
-                (429, "you have used up your daily free allocation of 10,000 neurons", "free limit", 1),
-                (400, "aihorde requires one 512x512 image account 0123456789abcdef0123456789abcdef", "could not do this", 2),
-                (502, "All image providers failed (no usable keys).", "Keys page", 2)]:
+        for status, said, tries in [(400, "Safety policy", 1), (429, "daily quota", 1),
+                                   (400, "unsupported size", 2), (502, "no usable keys", 1)]:
             self.refusal, self.asked = (status, said), []
             r = self.client.post("/api/generate", json=dict(self.req, modelId="cloud:", refined="city", seed=8))
-            self.assertEqual(r.status_code, 502)
-            self.assertIn(words, r.json()["detail"])
-            self.assertIn(said[:20], r.json()["detail"])
-            self.assertNotIn("0123456789abcdef", r.text)
+            self.assertEqual(r.status_code, 429 if status == 429 else 502)
+            self.assertNotIn(said, r.text)
             self.assertEqual(len(self.asked), tries)
+            self.assertTrue(r.json()["error"]["requestId"])
 
     def test_music_through_the_gateway(self):
-        req = dict(kind="music", modelId="cloud:", prompt="song", refined="soft song", lyrics="la", seed=5, settings={"length": 30})
+        req = dict(kind="music", modelId="cloud:", prompt="song", refined="soft", seed=5, settings={"length": 30})
+        seen = []
         def reply(request):
-            path = request.url.path.removeprefix("/v1")
-            if path == "/models":
-                return httpx.Response(200, json={"data": [{"id": "auto"}, {"id": "gpt"}, {"id": "acme/my-music"}]})
-            body = json.loads(request.content)
-            self.sent.append((path, body))
-            if body.get("model") in self.good or path in self.good:
-                return httpx.Response(200, content=b"ID3tune")
-            return httpx.Response(self.status, json={"error": {"message": "Unknown audio model"}})
+            if request.url.path.endswith("/models"):
+                return httpx.Response(200, json={"data": [{"id": "reader", "capabilities": ["speech"]},
+                                                          {"id": "composer", "capabilities": ["music"]}]})
+            seen.append((request.url.path, json.loads(request.content)))
+            return httpx.Response(200, content=self.audio)
+        self.audio = audio_fixture()
         self.handler = reply
-        def go(good, status=400, **more):
-            self.good, self.status, self.sent = good, status, []
-            return self.client.post("/api/generate", json=req | more)
-        r = go(["acme/my-music"])
+        r = self.client.post("/api/generate", json=req)
         self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual(self.client.get(r.json()["mediaUrl"]).headers["content-type"], "audio/mpeg")
-        self.assertEqual(go(["facebook/musicgen-small"]).status_code, 200)
-        self.assertEqual(go(["/music/generations"]).status_code, 200)
-        self.assertEqual(self.sent[0][1]["duration"], 30)
-        r = go([])
-        self.assertEqual(r.status_code, 502)
-        self.assertIn("no music model", r.text)
-        self.assertTrue(all(b.get("model") for p, b in self.sent if p == "/audio/speech"), "speech must never be left to choose")
-        self.assertIn("free limit", go([], 429).text)
-        r = go(["mine"], modelId="cloud:mine")
-        self.assertEqual([b["model"] for _, b in self.sent], ["mine"])
-        self.assertIn("Unknown audio model", go([], modelId="cloud:mine").text)
+        self.assertEqual(r.json()["model"], "composer")
+        self.assertIsNone(r.json()["effectiveSeed"])
+        self.assertEqual(seen[0][0], "/v1/music/generations")
+        self.assertEqual(seen[0][1]["duration"], 30)
+        self.assertEqual(self.client.get(r.json()["mediaUrl"]).content, self.audio)
+        with patch.dict(main.MODEL_ROUTES, {"other": {"endpoint": "/audio/speech", "capabilities": ["music"]}}):
+            self.assertEqual(self.client.post("/api/generate", json=req | {"modelId": "cloud:other"}).status_code, 200)
+            self.assertEqual(seen[-1][0], "/v1/audio/speech")
+        self.audio = b"fLaC"
+        self.assertEqual(self.client.post("/api/generate", json=req).status_code, 502)
 
     def test_length_and_formats(self):
         def flac(seconds, rate=44100):
@@ -261,7 +265,8 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(length(formats.fit(flac(9), 3)), 3)
         short = flac(3)
         self.assertIs(formats.fit(short, 3), short)
-        self.assertEqual(formats.fit(b"fLaCbroken", 3), b"fLaCbroken")
+        with self.assertRaises(ValueError):
+            formats.fit(b"fLaCbroken", 3)
         song, picture = "0" * 8 + "-0000-4000-8000-" + "1" * 12, "0" * 8 + "-0000-4000-8000-" + "2" * 12
         (Path(self.temp.name)/f"{song}.flac").write_bytes(short)
         (Path(self.temp.name)/f"{picture}.png").write_bytes(png(64, 48))
@@ -298,6 +303,7 @@ class Pipeline(unittest.TestCase):
 
     def test_setup(self):
         env = Path(self.temp.name)/".env"
+        self.enterContext(patch.object(main.setup, "use_vault", return_value=False))
         env.write_text("# mine\nOLLAMA_MODEL=small:2b\nFASTLLM_KEY=old\n")
         seen = []
         def reply(request):
@@ -317,22 +323,23 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(now["gateway"], {"state": "closed", "key": False, "end": "", "found": "http://127.0.0.1:31415"})
             self.assertEqual(now["comfy"], {"ok": False, "found": "http://127.0.0.1:8001"})
             for bad, words in [("cfut_abcdefgh123", "Cloudflare"), ("freellmapi-wrong", "did not accept"), ("a b\nX=1", "does not look")]:
-                r = self.client.post("/api/setup", json={"key": bad})
+                r = self.client.post("/api/setup", json={"operation":"set_gateway_key", "key": bad, "destination":"http://127.0.0.1:31415"})
                 self.assertEqual(r.status_code, 422)
                 self.assertIn(words, r.json()["detail"])
             self.assertIn("FASTLLM_KEY=old", env.read_text())
-            r = self.client.post("/api/setup", json={"key": " freellmapi-good "})
+            r = self.client.post("/api/setup", json={"operation":"set_gateway_key", "key": " freellmapi-good ", "destination":"http://127.0.0.1:31415"})
             self.assertEqual(r.json()["gateway"], {"state": "empty", "key": True, "end": "good", "found": "http://127.0.0.1:31415"})
             self.assertNotIn("freellmapi-good", r.text)
             self.providers = 1
+            main.setup_cache.clear()
             self.assertEqual(self.client.get("/api/setup").json()["gateway"]["state"], "ok")
             self.assertEqual(self.client.get("/api/models").json()["models"], ["auto", "flux"])
-            self.assertTrue(self.client.post("/api/setup", json={"comfy": True}).json()["comfy"]["ok"])
+            self.assertTrue(self.client.post("/api/setup", json={"operation":"connect_comfy"}).json()["comfy"]["ok"])
             text = env.read_text()
             for line in ["# mine", "OLLAMA_MODEL=small:2b", "FASTLLM_URL=http://127.0.0.1:31415/v1", "FASTLLM_KEY=freellmapi-good", "COMFY_URL=http://127.0.0.1:8001"]:
                 self.assertIn(line, text.splitlines())
             self.assertNotIn("old", text)
-            self.assertFalse(self.client.post("/api/setup", json={"key": ""}).json()["gateway"]["key"])
+            self.assertFalse(self.client.post("/api/setup", json={"operation":"remove_gateway_key"}).json()["gateway"]["key"])
             self.assertNotIn("FASTLLM_KEY", env.read_text())
             r = self.client.post("/api/setup", json={"key": "freellmapi-good"}, headers={"Origin": "http://evil.example"})
             self.assertEqual(r.status_code, 403)
@@ -364,10 +371,8 @@ class Pipeline(unittest.TestCase):
         client = httpx.AsyncClient()
         async def one(uid, kind):
             req = main.Generation(**self.req | dict(kind=kind, modelId=uid), refined="a", seed=1)
-            request = MagicMock()
-            request.is_disconnected = AsyncMock(return_value=False)
             with self.assertRaises(main.HTTPException) as caught:
-                await main.render(client, req, request)
+                await main.render(client, req)
             return caught.exception.detail
         with patch.object(main.catalog, "read", comfy):
             files = asyncio.run(main.catalog.installed(client, "http://x"))
@@ -382,7 +387,7 @@ class Pipeline(unittest.TestCase):
                 if row["workflow"] == "unsupported":
                     self.assertIn("cannot run yet", asyncio.run(one(row["id"], row["kind"])))
                     continue
-                self.assertIn("Value not in list: sampler_name", asyncio.run(one(row["id"], row["kind"])))
+                self.assertIn("ComfyUI rejected the workflow", asyncio.run(one(row["id"], row["kind"])))
                 graph = graphs.pop()
                 for node in graph.values():  # every wire leads to a node that is there
                     self.assertTrue(all(v[0] in graph for v in node["inputs"].values() if isinstance(v, list)))
@@ -397,10 +402,11 @@ class Pipeline(unittest.TestCase):
     def test_progress(self):
         graph = {"1": {"class_type": "CheckpointLoaderSimple"}, "2": {"class_type": "CLIPTextEncode"},
                  "4": {"class_type": "EmptyLatentImage"}, "8": {"class_type": "KSampler"}, "9": {"class_type": "VAEDecode"}}
+        main.jobs.records["job"] = main.jobs.Record("job", "fixture", "local")
         def seen(kind, **data):
             main.progress.follow("job", graph, {"type": kind, "data": data})
             return self.client.get("/api/progress/job").json()
-        self.assertEqual(self.client.get("/api/progress/nothing").json()["stage"], "waiting")
+        self.assertEqual(self.client.get("/api/progress/nothing").status_code, 404)
         self.assertEqual(seen("executing", node="1")["stage"], "loading")
         self.assertEqual(seen("executing", node="2")["stage"], "reading")
         self.assertEqual(seen("executing", node="4")["stage"], "reading")
@@ -413,7 +419,7 @@ class Pipeline(unittest.TestCase):
         with patch.object(main, "COMFY", "http://127.0.0.1:9"):
             r = self.client.post("/api/generate", json=dict(self.req, refined="city", seed=8, jobId="quiet"))
         self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual(self.client.get("/api/progress/quiet").json()["stage"], "finishing")
+        self.assertEqual(self.client.get("/api/progress/quiet").json()["stage"], "succeeded")
 
     def test_cancel_reaches_comfyui(self):
         self.pending = True
