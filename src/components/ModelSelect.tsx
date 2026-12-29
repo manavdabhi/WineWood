@@ -22,8 +22,8 @@ const Face = ({ icon, o }: { icon: ReactNode; o: Option }) => <>
 </>
 
 /** A roomy model chooser: a card that opens into a list of cards. */
-export function ModelSelect({ label, icon, options, value, onPick, disabled, empty }: {
-  label: string; icon: ReactNode; options: Option[]; value: string; onPick: (id: string) => void; disabled?: boolean; empty: string
+export function ModelSelect({ label, prompt = 'Choose a model', icon, options, value, onPick, disabled, empty }: {
+  label: string; prompt?: string; icon: ReactNode; options: Option[]; value: string; onPick: (id: string) => void; disabled?: boolean; empty: string
 }) {
   const { open, setOpen, ref, shown, menu } = usePopover()
   const [find, setFind] = useState(''), trigger = useRef<HTMLButtonElement>(null)
@@ -46,7 +46,7 @@ export function ModelSelect({ label, icon, options, value, onPick, disabled, emp
   return (
     <div className={open ? 'chooser open' : 'chooser'} ref={ref} onKeyDown={keys}>
       <button ref={trigger} className="chosen" disabled={disabled} aria-haspopup="listbox" aria-expanded={open} aria-label={`${label}: ${now ? [now.name, now.tag].filter(Boolean).join(' ') : 'none chosen'}`} onClick={() => setOpen(!open)}>
-        <Face icon={icon} o={now ?? { id: '', name: value || 'Choose a model', note: value ? 'Not found right now' : options.length ? `${options.length} to choose from` : empty }} />
+        <Face icon={icon} o={now ?? { id: '', name: value || prompt, note: value ? 'Not found right now' : options.length ? `${options.length} to choose from` : empty }} />
         <ChevronDown size={18} className="turn" />
       </button>
       {shown && (

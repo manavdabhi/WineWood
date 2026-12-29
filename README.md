@@ -10,7 +10,7 @@ Built with [Tauri 2](https://tauri.app), React and TypeScript.
 
 You need [Node.js](https://nodejs.org) 22 or newer. The desktop app also needs [Rust and the Tauri prerequisites](https://tauri.app/start/prerequisites/).
 
-**On Windows, the easy way:** install Node.js and [Python 3.12](https://www.python.org/downloads/) (tick "Add python.exe to PATH"), then double-click `Run WineWood.bat`. It starts the API in a second window and opens the app in your browser. The first run downloads what it needs. ComfyUI and the LLM are set up separately, see the [backend guide](backend/README.md).
+**On Windows, the easy way:** install Node.js and [Python 3.12](https://www.python.org/downloads/) (tick "Add python.exe to PATH"), then double-click `Run WineWood.bat`. It starts the API in a second window and opens the app in full screen (F11 turns that on and off). The first run downloads what it needs. ComfyUI and the LLM are set up separately, see the [backend guide](backend/README.md).
 
 Or run it from a terminal:
 

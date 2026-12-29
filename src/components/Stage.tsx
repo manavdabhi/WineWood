@@ -1,4 +1,4 @@
-import { Bookmark, Check, Pencil, Play, RefreshCw, RotateCcw, TriangleAlert, X } from 'lucide-react'
+import { Bookmark, Download, Check, Pencil, Play, RefreshCw, RotateCcw, TriangleAlert, X } from 'lucide-react'
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import { modelName } from '../lib/models'
 import type { Attachment, Creation, Kind, Refined, Settings } from '../lib/types'
@@ -86,7 +86,8 @@ function Result({ creation }: { creation: Creation }) {
       words={<><Yours prompt={c.prompt} /><Told text={c.refined === c.prompt ? undefined : c.refined} lyrics={c.lyrics} />
         <p className="meta">{modelName(c.modelId)}, {c.kind === 'image' ? c.settings.resolution : { both: 'voice and music', music: 'music only', voice: 'voice only' }[c.settings.sound]}{!c.mediaUrl && <i>Sample result</i>}</p></>}
       foot={<>
-        <button className="pill" aria-pressed={c.saved} onClick={() => app.toggleSaved(c.id)}><Bookmark size={15} fill={c.saved ? 'currentColor' : 'none'} />{c.saved ? 'In library' : 'Save to library'}</button>
+        <button className="icon" title={c.saved ? 'Remove from library' : 'Keep in library'} aria-label={c.saved ? 'Remove from library' : 'Keep in library'} aria-pressed={c.saved} onClick={() => app.toggleSaved(c.id)}><Bookmark size={17} fill={c.saved ? 'currentColor' : 'none'} /></button>
+        {c.mediaUrl && <button className="pill" onClick={() => app.saveFile(c)}><Download size={15} />Save to gallery</button>}
         <button className="pill" onClick={() => app.reuse(c)}><Pencil size={15} />Change</button>
         <button className="primary" onClick={() => app.again(c)}><RotateCcw size={16} />Generate again</button>
       </>} />

@@ -1,4 +1,4 @@
-import { Cloud, Cpu, RefreshCw } from 'lucide-react'
+import { Cloud, Cpu } from 'lucide-react'
 import { listModels } from '../lib/engine'
 import { useEffect, useState } from 'react'
 import { Switch } from '../components/SettingsPanel'
@@ -8,18 +8,21 @@ import { warning } from '../lib/models'
 import { useApp } from '../store'
 
 export function SettingsPage() {
-  const { theme, setTheme, set, motion, llm, provider, catalog, localModel, pick, reload, scanning, spec, settings, setSettings } = useApp()
+  const { theme, setTheme, set, motion, llm, provider, catalog, ollama, pick, scanning, link, spec, settings, setSettings } = useApp()
   const [models, setModels] = useState<string[]>([])
   const [error, setError] = useState('')
   useEffect(() => {
     if (llm !== 'api') return
     const controller = new AbortController()
-    setError('')
-    listModels(controller.signal).then(data => setModels(data.models)).catch(e => {
-      if (!controller.signal.aborted) setError(e.message)
+    let timer = 0
+    const look = () => listModels(controller.signal).then(data => { setModels(data.models); setError('') }).catch(e => {
+      if (controller.signal.aborted) return
+      setError(e.message)
+      timer = window.setTimeout(look, 6000)
     })
-    return () => controller.abort()
-  }, [llm])
+    void look()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [llm, link])
   const vram = catalog.device.vram
   const local = catalog.models.filter(m => m.kind === 'llm').map(m => {
     const [name, tag] = m.name.split(':')
@@ -34,8 +37,8 @@ export function SettingsPage() {
       <section className="card block"><h2>Prompt refiner</h2>
         <div className="line"><span>Where it runs</span><Glide className="seg" role="group" aria-label="Where the prompt refiner runs"><button className={llm === 'local' ? 'on' : ''} onClick={() => set({ llm: 'local' })}>This computer</button><button className={llm === 'api' ? 'on' : ''} onClick={() => set({ llm: 'api' })}>FreeLLMAPI</button></Glide></div>
         {llm === 'local' ? <>
-          <div className="line"><span>Ollama model</span><button className={scanning ? 'icon spinning' : 'icon'} aria-label="Look for models again" title="Look for models again" onClick={reload} disabled={scanning}><RefreshCw size={16} /></button></div>
-          <ModelSelect label="Ollama model" icon={<Cpu size={20} />} options={local} value={localModel} disabled={scanning && !local.length} empty={scanning ? 'Looking for models…' : 'No models found. Start Ollama, then look again'}
+          <div className="line"><span>Ollama model</span></div>
+          <ModelSelect label="Ollama model" prompt="Select Ollama Model" icon={<Cpu size={20} />} options={local} value={ollama} disabled={scanning && !local.length} empty={scanning ? 'Looking for models…' : 'Start Ollama and your models appear here'}
             onPick={id => { const m = catalog.models.find(x => x.kind === 'llm' && x.id === id); if (m) pick(m) }} />
           <p>{scanning ? 'Checking hardware…' : spec}</p>
         </> : <>

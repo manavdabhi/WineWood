@@ -2,9 +2,11 @@ import { Minus, Moon, Square, Sun, X } from 'lucide-react'
 import * as win from '../lib/desktop'
 import { useApp } from '../store'
 import { Glide } from './Glide'
+import { useFullScreen } from './useFullScreen'
 
-export function TopBar({ full, onToggleFull }: { full: boolean; onToggleFull: () => void }) {
-  const { theme, setTheme } = useApp()
+export function TopBar() {
+  const { theme, setTheme, setNotice } = useApp()
+  const { full, allowed, toggle } = useFullScreen()
   return (
     <header className="topbar" data-tauri-drag-region>
       <Glide className="themes" role="group" aria-label="Appearance">
@@ -13,8 +15,8 @@ export function TopBar({ full, onToggleFull }: { full: boolean; onToggleFull: ()
       </Glide>
       <div className="winbtns">
         <button aria-label="Minimize" title={win.desktop ? 'Minimize' : 'Works in the desktop app'} disabled={!win.desktop} onClick={win.minimize}><Minus size={18} /></button>
-        <button aria-label={full ? 'Restore' : 'Maximize'} title={full ? 'Restore' : 'Maximize'} onClick={win.desktop ? win.toggleMaximize : onToggleFull}><Square size={14} strokeWidth={2.4} /></button>
-        <button className="x" aria-label="Close" title={win.desktop ? 'Close' : 'Works in the desktop app'} disabled={!win.desktop} onClick={win.close}><X size={18} /></button>
+        <button aria-label={full ? 'Leave full screen' : 'Full screen'} title={full ? 'Leave full screen' : 'Full screen'} disabled={!allowed} data-full onClick={async () => { if (!(await toggle())) setNotice('Press F11 to leave full screen.') }}><Square size={14} strokeWidth={2.4} /></button>
+        <button className="x" aria-label="Close" title="Close" onClick={async () => { if (!(await win.close())) setNotice('Close this browser tab to leave WineWood.') }}><X size={18} /></button>
       </div>
     </header>
   )

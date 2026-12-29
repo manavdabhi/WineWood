@@ -31,16 +31,18 @@ copy /y "package-lock.json" "node_modules\.winewood-lock" >nul
 :run
 call :api
 echo.
-echo  WineWood is opening in your browser: http://localhost:1420
-echo  Keep both windows open while you use it. Close them to stop WineWood.
+echo  WineWood is opening in full screen. Its address is http://localhost:1420
+echo  Leave it with the X at the top right, or Alt+F4. F11 turns full screen on and off.
+echo  Keep both black windows open while you use it. Close them to stop WineWood.
 echo.
-call npm run dev -- --open
+start "" /b node tools\open.mjs
+call npm run dev
 if errorlevel 1 goto :runfailed
 exit /b 0
 
 :open
 call :api
-start "" "http://localhost:1420"
+node tools\open.mjs
 exit /b 0
 
 :api

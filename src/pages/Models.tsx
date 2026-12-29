@@ -5,11 +5,10 @@ import { useApp } from '../store'
 const groups = [['llm', 'Ollama · Prompt refinement'], ['image', 'ComfyUI · Images'], ['music', 'ComfyUI · Music']] as const
 
 export function Models() {
-  const { catalog, scanning, spec, reload, model, pick, cloudImage, llm, localModel, setPage } = useApp()
+  const { catalog, scanning, spec, model, pick, cloudImage, llm, ollama, setPage } = useApp()
   const [imageId, setImageId] = useState(model.image.startsWith('cloud:') ? model.image.slice(6) : '')
   return <div className="inner">
-    <div className="title"><div><h1>Models</h1><p>{scanning ? 'Checking hardware and installed models…' : spec}</p></div>
-      <button className="pill" onClick={reload} disabled={scanning}>Refresh</button></div>
+    <div className="title"><div><h1>Models</h1><p>{scanning ? 'Checking hardware and installed models…' : spec}</p></div></div>
     {catalog.errors.map(e => <p role="status" key={e}>{e}</p>)}
     <section className="card block">
       <h2>FreeLLMAPI · Cloud</h2>
@@ -22,9 +21,9 @@ export function Models() {
     {groups.map(([k, title]) => {
       const rows = catalog.models.filter(m => m.kind === k)
       return <section key={k} className="mgroup"><h2>{title}</h2>
-        {!rows.length && !scanning && <p>No models found. Start the service and refresh.</p>}
+        {!rows.length && !scanning && <p>No models yet. Start the service and they appear here on their own.</p>}
         <ul className="grid models">{rows.map(m => {
-          const selected = k === 'llm' ? llm === 'local' && localModel === m.id : model[k] === m.id
+          const selected = k === 'llm' ? llm === 'local' && ollama === m.id : model[k] === m.id
           const caution = warning(m, catalog.device)
           return <li key={m.id} className={selected ? 'card model on' : 'card model'}>
             <b style={{ overflowWrap: 'anywhere' }}>{m.name}</b><p>{details(m)}</p>

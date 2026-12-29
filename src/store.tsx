@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import { AGENTS } from './lib/agents'
 import { hardware } from './lib/desktop'
 import { engine, jobProgress, localModels } from './lib/engine'
+import { keep } from './lib/keep'
 import { warning, details, type Catalog, type Model } from './lib/models'
 import { newSeed } from './lib/rng'
 import type { Attachment, Creation, Kind, PhotoMode, Progress, Refined, Request, Settings, Theme } from './lib/types'
@@ -24,7 +25,7 @@ interface Prefs {
   settings: Settings
   llm: 'local' | 'api'
   provider: string
-  localModel: string
+  ollama: string
   /** The slow movement in the background. */
   motion: boolean
 }
@@ -34,8 +35,10 @@ const DEFAULTS: Prefs = {
   agent: { image: 'travel', music: 'romantic' },
   model: { image: '', music: '' },
   settings: { resolution: '1024 × 1024', quality: 'High', sound: 'both', language: 'English', length: 180, rag: true, refine: true, enhance: false },
-  llm: 'api', provider: '', localModel: '', motion: true,
+  llm: 'api', provider: '', ollama: '', motion: true,
 }
+
+const NOTHING: Catalog['device'] = { ram: null, gpu: null, vram: null }
 
 function load<T>(key: string, fallback: T): T {
   try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback } catch { return fallback }
@@ -57,8 +60,7 @@ function useStore() {
   const [job, setJob] = useState<Job | null>(null)
   const [creations, setCreations] = useState<Creation[]>(() => load<Creation[]>('ww.creations', []))
   const [notice, setNotice] = useState('')
-  const [catalog, setCatalog] = useState<Catalog>({ models: [], errors: [], device: { ram: null, gpu: null, vram: null } })
-  const [revision, refresh] = useState(0)
+  const [catalog, setCatalog] = useState<Catalog>({ models: [], errors: [], device: NOTHING })
   const [scanning, setScanning] = useState(true)
   const [pending, setPending] = useState<Model | null>(null)
   const [approved, setApproved] = useState<string[]>([])
@@ -81,19 +83,6 @@ function useStore() {
   const draft = prompt || (job && job.stage !== 'done' ? job.req.prompt : '')
   useEffect(() => save('ww.draft', draft), [draft])
   useEffect(() => {
-    const c = new AbortController()
-    setScanning(true)
-    Promise.all([localModels(c.signal), hardware().catch(() => null)]).then(([data, h]) => {
-      if (c.signal.aborted) return
-      if (h && !data.device.vram) data.device = { gpu: h.gpu, ram: h.ram_gb, vram: h.vram_gb }
-      setCatalog(data)
-      setApproved([])
-    }).catch(e => {
-      if (!c.signal.aborted) setCatalog(old => ({ ...old, models: [], errors: [e.message] }))
-    }).finally(() => { if (!c.signal.aborted) setScanning(false) })
-    return () => c.abort()
-  }, [revision])
-  useEffect(() => {
     if (!notice) return
     const t = setTimeout(() => setNotice(''), 5000)
     return () => clearTimeout(t)
@@ -107,10 +96,44 @@ function useStore() {
   const spec = [device.gpu ?? 'GPU unknown', device.vram ? device.vram.toFixed(1)+' GB VRAM' : 'VRAM unknown',
     device.ram ? device.ram.toFixed(1)+' GB RAM' : 'RAM unknown'].join(' · ')
   const link: 'checking' | 'on' | 'partly' | 'off' = scanning ? 'checking' : catalog.errors[0]?.startsWith('Cannot reach WineWood') ? 'off' : catalog.errors.length ? 'partly' : 'on'
-  const reload = () => refresh(n => n + 1)
+
+  // Models, services and hardware are looked up again and again, so nothing ever needs a refresh by hand.
+  // Quickly while the API is starting or the lists are on screen, slowly once all is well, never during a job.
+  const looking = page === 'settings' || page === 'models'
+  const pace = useRef({ wait: 0, busy: false })
+  pace.current = { wait: link === 'off' ? 2000 : looking ? 5000 : link === 'on' ? 20000 : 8000, busy: job?.stage === 'refining' || job?.stage === 'making' }
+  useEffect(() => {
+    const c = new AbortController()
+    let timer = 0, running = false, last = 0
+    const look = async () => {
+      if (running) return
+      clearTimeout(timer)
+      if (!document.hidden && !pace.current.busy) {
+        running = true
+        const [data, h] = await Promise.all([
+          localModels(AbortSignal.any([c.signal, AbortSignal.timeout(20000)])).catch((e: Error): Catalog => ({ models: [], errors: [e.message], device: NOTHING })),
+          hardware(),
+        ])
+        running = false; last = Date.now()
+        if (c.signal.aborted) return
+        if (h && !data.device.vram) data.device = { gpu: h.gpu, ram: h.ram_gb, vram: h.vram_gb }
+        setCatalog(old => {
+          if (data.device === NOTHING) data.device = old.device
+          return JSON.stringify(old) === JSON.stringify(data) ? old : data
+        })
+        setScanning(false)
+      }
+      timer = window.setTimeout(look, pace.current.wait)
+    }
+    const back = () => { if (!document.hidden && Date.now() - last > 2000) void look() }
+    void look()
+    addEventListener('focus', back); document.addEventListener('visibilitychange', back)
+    return () => { c.abort(); clearTimeout(timer); removeEventListener('focus', back); document.removeEventListener('visibilitychange', back) }
+  }, [looking])
+
   const accept = (m: Model) => {
     setApproved(a => [...a, m.kind + ':' + m.id])
-    if (m.kind === 'llm') set({ llm: 'local', localModel: m.id })
+    if (m.kind === 'llm') set({ llm: 'local', ollama: m.id })
     else setPrefs(o => ({ ...o, model: { ...o.model, [m.kind]: m.id } }))
     setPending(null)
   }
@@ -125,7 +148,7 @@ function useStore() {
     if (scanning) { setNotice('Checking local hardware and models. Please wait.'); return false }
     const m = catalog.models.find(x => x.kind === k && x.id === id)
     if (!m || m.workflow === 'unsupported' || (photos && !m.photos)) {
-      setNotice(photos ? 'Choose a photo-compatible image model.' : 'Choose an available ' + (k === 'llm' ? 'Ollama' : k) + ' model.')
+      setNotice(k === 'llm' && !id ? 'Select an Ollama model first.' : photos ? 'Choose a photo-compatible image model.' : 'Choose an available ' + (k === 'llm' ? 'Ollama' : k) + ' model.')
       setPage(k === 'llm' ? 'settings' : 'models')
       return false
     }
@@ -183,8 +206,8 @@ function useStore() {
   const submit = () => {
     if (!prompt.trim()) return
     if (!ready(prefs.model[kind], kind, !!photoMode)) return
-    if (settings.refine && prefs.llm === 'local' && !ready(prefs.localModel, 'llm')) return
-    const req: Request = { kind, prompt, llm: prefs.llm, provider: prefs.llm === 'local' ? prefs.localModel : prefs.provider, agentId: prefs.agent[kind], modelId: prefs.model[kind], settings, photoMode, attachments: files }
+    if (settings.refine && prefs.llm === 'local' && !ready(prefs.ollama, 'llm')) return
+    const req: Request = { kind, prompt, llm: prefs.llm, provider: prefs.llm === 'local' ? prefs.ollama : prefs.provider, agentId: prefs.agent[kind], modelId: prefs.model[kind], settings, photoMode, attachments: files }
     setPrompt(''); setFiles([])
     if (settings.refine) void refine(req, 0)
     else void make(req, prompt.trim(), kind === 'music' && settings.sound !== 'music' ? prompt.trim() : undefined)
@@ -195,7 +218,7 @@ function useStore() {
 
   return {
     ...prefs, set, setTheme, setSettings, page, setPage, prompt, setPrompt, files, setFiles, setMode, photoMode, job, creations, notice, setNotice,
-    catalog, spec, link, scanning, reload, pending, setPending, accept, pick, cloudImage,
+    catalog, spec, link, scanning, pending, setPending, accept, pick, cloudImage,
     pendingText: pending ? [warning(pending, device), details(pending), spec].join(' ') : '',
     submit, refine, make, retry, cancel,
     pickAgent: (id: string) => {
@@ -210,6 +233,15 @@ function useStore() {
     },
     open: (c: Creation) => { abort.current?.abort(); putBack(); setJob({ stage: 'done', creation: c }); setPage('home') },
     toggleSaved: (id: string) => setCreations(cs => cs.map(c => (c.id === id ? { ...c, saved: !c.saved } : c))),
+    /** Saves the file on this computer and keeps the creation in the library. */
+    saveFile: async (c: Creation) => {
+      try {
+        const said = await keep(c)
+        if (!said) return
+        setCreations(cs => cs.map(x => (x.id === c.id ? { ...x, saved: true } : x)))
+        setNotice(said)
+      } catch (e) { setNotice((e as Error).message) }
+    },
     remove: (id: string) => {
       setCreations(cs => cs.filter(c => c.id !== id))
       setJob(j => (j?.stage === 'done' && j.creation.id === id ? null : j))

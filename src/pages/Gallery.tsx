@@ -1,4 +1,4 @@
-import { Bookmark, Image, Music, Pencil, RotateCcw, Trash2 } from 'lucide-react'
+import { Bookmark, Download, Image, Music, Pencil, RotateCcw, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { Art, Wave } from '../components/Art'
 import { Glide } from '../components/Glide'
@@ -21,6 +21,7 @@ function Item({ c }: { c: Creation }) {
       </button>
       <div className="info"><b title={c.prompt}>{c.prompt}</b><small>{agentById(c.agentId).name} agent, {when(c.at)}</small></div>
       <div className="tools">
+        {c.mediaUrl && <button className="icon" title="Save to gallery" aria-label="Save to gallery" onClick={() => app.saveFile(c)}><Download size={16} /></button>}
         <button className="icon" title={c.saved ? 'Remove from library' : 'Save to library'} aria-label={c.saved ? 'Remove from library' : 'Save to library'} aria-pressed={c.saved} onClick={() => app.toggleSaved(c.id)}><Bookmark size={16} fill={c.saved ? 'currentColor' : 'none'} /></button>
         <button className="icon" title="Generate again" aria-label="Generate again" onClick={() => app.again(c)}><RotateCcw size={16} /></button>
         <button className="icon" title="Change the prompt" aria-label="Change the prompt" onClick={() => app.reuse(c)}><Pencil size={16} /></button>
