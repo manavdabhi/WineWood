@@ -48,12 +48,14 @@ class Pipeline(unittest.TestCase):
             return httpx.Response(200, json={"devices":[{"type":"cuda","vram_total":6*2**30}]})
         if path == "/v1/images/generations":
             sent = json.loads(request.content)
-            size, model = sent["size"], sent.get("model", "auto")
+            size, model = sent.get("size"), sent.get("model", "auto")
             self.asked = getattr(self, "asked", []) + [(model.split("/")[-1], size)]
             if model in main.SHAPED and model not in getattr(self, "shaped", []):
                 return httpx.Response(400, json={"error": {"message": "Unknown image model"}})
-            if getattr(self, "squares_only", False) and size != "1024x1024":
+            if getattr(self, "squares_only", False) and size:
                 return httpx.Response(400, json={"error": "size"})
+            if getattr(self, "refusal", None):
+                return httpx.Response(self.refusal[0], json={"error": {"message": self.refusal[1]}})
             made = tuple(map(int, size.split("x"))) if model in main.SHAPED else (1024, 1024)
             return httpx.Response(200, json={"data":[{"b64_json":base64.b64encode(png(*made)).decode()}]})
         if path in ("/api/chat", "/api/generate"):
@@ -186,7 +188,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(self.picture(modelId="cloud:art", **shape(2560, 1440)), (2560, 1440))
         self.squares_only = True
         self.assertEqual(self.picture(modelId="cloud:art", **shape(2560, 1440)), (2560, 1440))
-        self.assertEqual(self.asked, [("art", "1344x768"), ("art", "1344x768"), ("art", "1024x1024")])
+        self.assertEqual(self.asked, [("art", "1344x768"), ("art", "1344x768"), ("art", None)])
         for bad in ["100 × 100", "9999 × 9999", "wide"]:
             r = self.client.post("/api/generate", json=dict(self.req, refined="a", seed=1, settings={"resolution": bad}))
             self.assertEqual(r.status_code, 422)
@@ -205,6 +207,20 @@ class Pipeline(unittest.TestCase):
         self.asked = []
         self.assertEqual(self.picture(modelId="cloud:", settings={"resolution": "1080 × 1080"}), (1080, 1080))
         self.assertEqual(self.asked, [("auto", "1024x1024")])
+
+    def test_cloud_says_why_it_failed(self):
+        for status, said, words, tries in [
+                (400, "All image providers failed (last: Input prompt contains NSFW content).", "safety filter", 2),
+                (429, "you have used up your daily free allocation of 10,000 neurons", "free limit", 1),
+                (400, "aihorde requires one 512x512 image account 0123456789abcdef0123456789abcdef", "could not do this", 2),
+                (502, "All image providers failed (no usable keys).", "Keys page", 2)]:
+            self.refusal, self.asked = (status, said), []
+            r = self.client.post("/api/generate", json=dict(self.req, modelId="cloud:", refined="city", seed=8))
+            self.assertEqual(r.status_code, 502)
+            self.assertIn(words, r.json()["detail"])
+            self.assertIn(said[:20], r.json()["detail"])
+            self.assertNotIn("0123456789abcdef", r.text)
+            self.assertEqual(len(self.asked), tries)
 
     def test_updated_files_end_the_api(self):
         fresh, ended = main.fresh, []

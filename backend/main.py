@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 from typing import Literal
 from uuid import UUID, uuid4
@@ -135,8 +136,34 @@ class Reply(BaseModel):
     lyrics: str | None = Field(default=None, max_length=32000)
 
 
+def explain(response):
+    """Why the gateway refused, in plain words, with what it said itself."""
+    try:
+        said = response.json()["error"]
+        said = str(said["message"] if isinstance(said, dict) else said)
+    except (ValueError, KeyError, TypeError):
+        said = ""
+    # Provider messages can quote a key or an account.
+    said = re.sub(r"[\w-]{28,}", "…", " ".join(said.split()))[:300]
+    low = said.lower()
+    if response.status_code == 429 or re.search(r"neuron|quota|rate.?limit|daily|allocation|exhausted", low):
+        why = "The free limit of the cloud provider is used up for now. Try again later, or add another provider in FreeLLMAPI."
+    elif re.search(r"nsfw|safety|flagged|moderat|policy|inappropriate", low):
+        why = "The provider's safety filter refused this prompt. They can be wrong about harmless prompts, so try other words."
+    elif response.status_code in (401, 403):
+        why = "FreeLLMAPI did not accept the key. Connect it again in Settings, under Setup."
+    elif "no usable keys" in low or "no enabled" in low or "configured" in low:
+        why = "FreeLLMAPI has no provider for this. Add one on its Keys page."
+    else:
+        why = "FreeLLMAPI could not do this."
+    return f"{why} It said: {said}" if said else f"{why} ({response.status_code})"
+
+
 @app.exception_handler(httpx.HTTPError)
 async def unavailable(request, exc):
+    if isinstance(exc, httpx.HTTPStatusError) and str(exc.request.url).startswith(GATEWAY) \
+            and not request.url.path.endswith("/models"):
+        return JSONResponse({"detail": explain(exc.response)}, 502)
     target = exc.request.url.host
     status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "connection failed"
     return JSONResponse({"detail": f"Check {target} and its configuration ({status})"}, 502)
@@ -380,7 +407,7 @@ SHAPED = ("@cf/black-forest-labs/flux-2-klein-4b", "@cf/black-forest-labs/flux-2
 
 async def cloud_image(req):
     size = sizes.wanted(req.settings)
-    shape, square = "{}x{}".format(*sizes.drawn(size, "cloud")), "1024x1024"
+    shape = "{}x{}".format(*sizes.drawn(size, "cloud"))
     body = {"prompt": req.refined, "response_format": "b64_json", "n": 1}
     if req.photos:
         body["image"] = [base64.b64encode(await run_in_threadpool(photo_bytes, p)).decode()
@@ -388,21 +415,23 @@ async def cloud_image(req):
         body["prompt"] = f"Photo mode: {req.photoMode}. {req.refined}"
     model = req.modelId.removeprefix("cloud:")
     tries = [(model, shape)]
-    if shape != square:
-        if not model and not req.photos:
-            tries = [(name, shape) for name in SHAPED] + tries
-        tries.append((model, square))  # Some providers refuse every other size.
+    if shape != "1024x1024" and not model and not req.photos:
+        tries = [(name, shape) for name in SHAPED] + tries
+    # Providers disagree on which sizes they take, and some take none. Without one, each uses its own.
+    tries.append((model, None))
     spare = error = None
     async with httpx.AsyncClient(timeout=300, trust_env=False) as client:
         for name, asked in tries:
-            if spare and (name not in SHAPED or asked == square):
+            if spare and (name not in SHAPED or not asked):
                 break  # A square is already here. Another one would not be any wider.
             try:
                 response = await post(client, GATEWAY+"/images/generations", headers=AUTH,
-                                      json=body | {"size": asked} | ({"model": name} if name else {}))
+                                      json=body | ({"size": asked} if asked else {}) | ({"model": name} if name else {}))
                 data = await run_in_threadpool(photo_bytes, response.json()["data"][0]["b64_json"])
             except httpx.HTTPStatusError as e:
-                if e.response.status_code in (401, 403) or (name == model and e.response.status_code not in (400, 422)):
+                note = f"Cloud image, {name or 'automatic'}, {asked or 'any size'}: {explain(e.response)}"
+                print(note.encode("ascii", "replace").decode(), flush=True)  # Not every console can show every letter.
+                if e.response.status_code in (401, 403) or (name == model and e.response.status_code == 429):
                     raise
                 error = e
                 continue
