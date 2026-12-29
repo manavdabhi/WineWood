@@ -4,8 +4,10 @@ export type PhotoMode = 'edit' | 'merge' | 'reference'
 export type Theme = 'light' | 'dark'
 
 export interface Settings {
+  /** Width × height in pixels, worked out from the two choices below. */
   resolution: string
-  quality: 'Draft' | 'Standard' | 'High'
+  ratio: string
+  size: '480p' | '720p' | '1080p' | '2K' | '4K'
   sound: Sound
   language: string
   length: number

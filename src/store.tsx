@@ -3,8 +3,11 @@ import { flushSync } from 'react-dom'
 import { AGENTS } from './lib/agents'
 import { hardware } from './lib/desktop'
 import { engine, jobProgress, localModels } from './lib/engine'
+import { keep } from './lib/keep'
 import { warning, details, type Catalog, type Model } from './lib/models'
 import { newSeed } from './lib/rng'
+import { sized } from './lib/sizes'
+import { askCloud, askHelper, looksLikeKey, missing as findMissing, type Cloud, type Helper } from './lib/setup'
 import type { Attachment, Creation, Kind, PhotoMode, Progress, Refined, Request, Settings, Theme } from './lib/types'
 
 export type Page = 'home' | 'library' | 'recent' | 'agents' | 'models' | 'settings' | 'about'
@@ -12,9 +15,9 @@ export type Page = 'home' | 'library' | 'recent' | 'agents' | 'models' | 'settin
 export type Job =
   | { stage: 'refining'; req: Request }
   | { stage: 'check'; req: Request; refined: Refined; attempt: number }
-  | { stage: 'making'; req: Request; id: string; checked: boolean; progress: Progress }
+  | { stage: 'making'; req: Request; id: string; checked: boolean; progress: Progress; refined: string; lyrics?: string }
   | { stage: 'done'; creation: Creation; fresh?: boolean }
-  | { stage: 'failed'; req: Request; message: string }
+  | { stage: 'failed'; req: Request; message: string; refined?: string; lyrics?: string }
 
 interface Prefs {
   theme: Theme
@@ -24,7 +27,7 @@ interface Prefs {
   settings: Settings
   llm: 'local' | 'api'
   provider: string
-  localModel: string
+  ollama: string
   /** The slow movement in the background. */
   motion: boolean
 }
@@ -33,9 +36,11 @@ const DEFAULTS: Prefs = {
   theme: 'light', kind: 'image',
   agent: { image: 'travel', music: 'romantic' },
   model: { image: '', music: '' },
-  settings: { resolution: '1024 × 1024', quality: 'High', sound: 'both', language: 'English', length: 180, rag: true, refine: true, enhance: false },
-  llm: 'api', provider: '', localModel: '', motion: true,
+  settings: { resolution: '1080 × 1080', ratio: '1:1', size: '1080p', sound: 'both', language: 'English', length: 180, rag: true, refine: true, enhance: false },
+  llm: 'api', provider: '', ollama: '', motion: true,
 }
+
+const NOTHING: Catalog['device'] = { ram: null, gpu: null, vram: null }
 
 function load<T>(key: string, fallback: T): T {
   try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback } catch { return fallback }
@@ -45,7 +50,9 @@ function save(key: string, value: unknown) {
 }
 function loadPrefs(): Prefs {
   const p = load<Partial<Prefs>>('ww.prefs', {})
-  return { ...DEFAULTS, ...p, provider: ['Claude', 'GPT', 'Gemini', 'Other'].includes(p.provider ?? '') ? '' : p.provider ?? '', agent: { ...DEFAULTS.agent, ...p.agent }, model: { ...DEFAULTS.model, ...p.model }, settings: { ...DEFAULTS.settings, ...p.settings } }
+  // A key pasted where the cloud model's name goes is not kept.
+  if (p.model?.image && looksLikeKey(p.model.image.replace(/^cloud:/, ''))) p.model.image = 'cloud:'
+  return { ...DEFAULTS, ...p, provider: ['Claude', 'GPT', 'Gemini', 'Other'].includes(p.provider ?? '') ? '' : p.provider ?? '', agent: { ...DEFAULTS.agent, ...p.agent }, model: { ...DEFAULTS.model, ...p.model }, settings: sized({ ...DEFAULTS.settings, ...(p.settings && { ratio: undefined, size: undefined }), ...p.settings }) }
 }
 
 function useStore() {
@@ -57,15 +64,22 @@ function useStore() {
   const [job, setJob] = useState<Job | null>(null)
   const [creations, setCreations] = useState<Creation[]>(() => load<Creation[]>('ww.creations', []))
   const [notice, setNotice] = useState('')
-  const [catalog, setCatalog] = useState<Catalog>({ models: [], errors: [], device: { ram: null, gpu: null, vram: null } })
-  const [revision, refresh] = useState(0)
+  const [catalog, setCatalog] = useState<Catalog>({ models: [], errors: [], device: NOTHING })
   const [scanning, setScanning] = useState(true)
+  const [cloud, setCloud] = useState<Cloud>('unknown')
+  const [cloudModels, setCloudModels] = useState<string[]>([])
+  const [helper, setHelper] = useState<Helper | null>(null)
+  const [again, setAgain] = useState(0)
+  /** Generate was pressed while something is missing. */
+  const [blocked, setBlocked] = useState(false)
+  /** A picker beside the prompt that something else asked to open. */
+  const [menu, setMenu] = useState<'refiner' | 'model' | null>(null)
   const [pending, setPending] = useState<Model | null>(null)
   const [approved, setApproved] = useState<string[]>([])
   const abort = useRef<AbortController | null>(null)
 
   const set = useCallback((p: Partial<Prefs>) => setPrefs(o => ({ ...o, ...p })), [])
-  const setSettings = useCallback((s: Partial<Settings>) => setPrefs(o => ({ ...o, settings: { ...o.settings, ...s } })), [])
+  const setSettings = useCallback((s: Partial<Settings>) => setPrefs(o => ({ ...o, settings: sized({ ...o.settings, ...s }) })), [])
 
   /** Cross-fades the whole window between light and dark where the browser can. */
   const setTheme = useCallback((theme: Theme) => {
@@ -77,20 +91,9 @@ function useStore() {
 
   useEffect(() => { save('ww.prefs', prefs); document.documentElement.dataset.ww = prefs.theme; document.documentElement.toggleAttribute('data-still', !prefs.motion) }, [prefs])
   useEffect(() => save('ww.creations', creations), [creations])
-  useEffect(() => save('ww.draft', prompt), [prompt])
-  useEffect(() => {
-    const c = new AbortController()
-    setScanning(true)
-    Promise.all([localModels(c.signal), hardware().catch(() => null)]).then(([data, h]) => {
-      if (c.signal.aborted) return
-      if (h && !data.device.vram) data.device = { gpu: h.gpu, ram: h.ram_gb, vram: h.vram_gb }
-      setCatalog(data)
-      setApproved([])
-    }).catch(e => {
-      if (!c.signal.aborted) setCatalog(old => ({ ...old, models: [], errors: [e.message] }))
-    }).finally(() => { if (!c.signal.aborted) setScanning(false) })
-    return () => c.abort()
-  }, [revision])
+  // The prompt leaves the box while it is being worked on, but a reload should still find it.
+  const draft = prompt || (job && job.stage !== 'done' ? job.req.prompt : '')
+  useEffect(() => save('ww.draft', draft), [draft])
   useEffect(() => {
     if (!notice) return
     const t = setTimeout(() => setNotice(''), 5000)
@@ -104,11 +107,52 @@ function useStore() {
   const device = catalog.device
   const spec = [device.gpu ?? 'GPU unknown', device.vram ? device.vram.toFixed(1)+' GB VRAM' : 'VRAM unknown',
     device.ram ? device.ram.toFixed(1)+' GB RAM' : 'RAM unknown'].join(' · ')
-  const link: 'checking' | 'on' | 'partly' | 'off' = scanning ? 'checking' : catalog.errors[0]?.startsWith('Cannot reach WineWood') ? 'off' : catalog.errors.length ? 'partly' : 'on'
-  const reload = () => refresh(n => n + 1)
+  const off = !scanning && !!catalog.errors[0]?.startsWith('Cannot reach WineWood')
+  const known = { catalog, off, cloud, helper }
+  const missing = scanning ? [] : findMissing(known, { kind, refine: settings.refine, llm: prefs.llm, ollama: prefs.ollama, model: prefs.model[kind] })
+  const link: 'checking' | 'on' | 'partly' | 'off' = scanning ? 'checking' : off ? 'off' : missing.length ? 'partly' : 'on'
+
+  // Models, services and hardware are looked up again and again, so nothing ever needs a refresh by hand.
+  // Quickly while the API is starting or the lists are on screen, slowly once all is well, never during a job.
+  const looking = page === 'settings' || page === 'models' || blocked
+  const pace = useRef({ wait: 0, busy: false })
+  pace.current = { wait: link === 'off' ? 2000 : looking ? 4000 : link === 'on' ? 20000 : 8000, busy: job?.stage === 'refining' || job?.stage === 'making' }
+  useEffect(() => {
+    const c = new AbortController()
+    let timer = 0, running = false, last = 0
+    const look = async () => {
+      if (running) return
+      clearTimeout(timer)
+      if (!document.hidden && !pace.current.busy) {
+        running = true
+        const signal = AbortSignal.any([c.signal, AbortSignal.timeout(20000)])
+        const [data, h, web, found] = await Promise.all([
+          localModels(signal).catch((e: Error): Catalog => ({ models: [], errors: [e.message], device: NOTHING })),
+          hardware(), askCloud(signal), looking ? askHelper(signal) : null,
+        ])
+        running = false; last = Date.now()
+        if (c.signal.aborted) return
+        if (h && !data.device.vram) data.device = { gpu: h.gpu, ram: h.ram_gb, vram: h.vram_gb }
+        setCatalog(old => {
+          if (data.device === NOTHING) data.device = old.device
+          return JSON.stringify(old) === JSON.stringify(data) ? old : data
+        })
+        setCloud(web.cloud); setCloudModels(old => (old.join() === web.list.join() ? old : web.list))
+        if (looking) setHelper(old => (JSON.stringify(old) === JSON.stringify(found) ? old : found))
+        setScanning(false)
+      }
+      timer = window.setTimeout(look, pace.current.wait)
+    }
+    const back = () => { if (!document.hidden && Date.now() - last > 2000) void look() }
+    void look()
+    addEventListener('focus', back); document.addEventListener('visibilitychange', back)
+    return () => { c.abort(); clearTimeout(timer); removeEventListener('focus', back); document.removeEventListener('visibilitychange', back) }
+  }, [looking, again])
+  const recheck = useCallback(() => setAgain(n => n + 1), [])
+
   const accept = (m: Model) => {
     setApproved(a => [...a, m.kind + ':' + m.id])
-    if (m.kind === 'llm') set({ llm: 'local', localModel: m.id })
+    if (m.kind === 'llm') set({ llm: 'local', ollama: m.id })
     else setPrefs(o => ({ ...o, model: { ...o.model, [m.kind]: m.id } }))
     setPending(null)
   }
@@ -123,7 +167,7 @@ function useStore() {
     if (scanning) { setNotice('Checking local hardware and models. Please wait.'); return false }
     const m = catalog.models.find(x => x.kind === k && x.id === id)
     if (!m || m.workflow === 'unsupported' || (photos && !m.photos)) {
-      setNotice(photos ? 'Choose a photo-compatible image model.' : 'Choose an available ' + (k === 'llm' ? 'Ollama' : k) + ' model.')
+      setNotice(k === 'llm' && !id ? 'Select an Ollama model first.' : photos ? 'Choose a photo-compatible image model.' : 'Choose an available ' + (k === 'llm' ? 'Ollama' : k) + ' model.')
       setPage(k === 'llm' ? 'settings' : 'models')
       return false
     }
@@ -132,9 +176,17 @@ function useStore() {
   }
 
   const start = () => { abort.current?.abort(); const c = new AbortController(); abort.current = c; return c.signal }
-  const cancel = useCallback(() => { abort.current?.abort(); setJob(null) }, [])
-  const failed = (req: Request, signal: AbortSignal) => (e: unknown) => {
-    if (!signal.aborted) setJob({ stage: 'failed', req, message: e instanceof Error ? e.message : String(e) })
+  /** Hands an unfinished prompt back to the box, unless something new is already typed there. */
+  const putBack = () => {
+    if (!job || job.stage === 'done') return
+    setPrompt(p => p || job.req.prompt)
+    setFiles(f => (f.length ? f : job.req.attachments))
+  }
+  const cancel = () => { abort.current?.abort(); putBack(); setJob(null) }
+  const failed = (req: Request, signal: AbortSignal, refined?: string, lyrics?: string) => (e: unknown) => {
+    if (signal.aborted) return
+    recheck()
+    setJob({ stage: 'failed', req, refined, lyrics, message: e instanceof Error ? e.message : String(e) })
   }
 
   /** Asks how a job is going for as long as it is the one being made. */
@@ -153,7 +205,7 @@ function useStore() {
     setPage('home')
     const id = crypto.randomUUID()
     try {
-      setJob(j => ({ stage: 'making', req, id, checked: j?.stage === 'check', progress: { stage: 'waiting', value: 0, max: 0 } }))
+      setJob(j => ({ stage: 'making', req, id, checked: j?.stage === 'check', progress: { stage: 'waiting', value: 0, max: 0 }, refined, lyrics }))
       making.current = id
       void follow(id, signal)
       const output = await engine.generate(req, refined, lyrics, seed, id, signal)
@@ -161,7 +213,7 @@ function useStore() {
       const creation: Creation = { ...output, kind: req.kind, prompt: req.prompt, refined, lyrics, agentId: req.agentId, modelId: req.modelId, settings: req.settings, seed, at: Date.now(), saved: false }
       setCreations(c => [creation, ...c])
       setJob({ stage: 'done', creation, fresh: true })
-    } catch (e) { failed(req, signal)(e) } finally { if (making.current === id) making.current = '' }
+    } catch (e) { failed(req, signal, refined, lyrics)(e) } finally { if (making.current === id) making.current = '' }
   }
   const refine = async (req: Request, attempt: number) => {
     if (req.llm === 'local' && !ready(req.provider ?? '', 'llm')) return
@@ -173,18 +225,24 @@ function useStore() {
     } catch (e) { failed(req, signal)(e) }
   }
   const submit = () => {
-    if (!prompt.trim()) return
+    if (!prompt.trim() || job?.stage === 'refining' || job?.stage === 'making') return
+    if (missing.length) { setBlocked(true); return }
     if (!ready(prefs.model[kind], kind, !!photoMode)) return
-    const req: Request = { kind, prompt, llm: prefs.llm, provider: prefs.llm === 'local' ? prefs.localModel : prefs.provider, agentId: prefs.agent[kind], modelId: prefs.model[kind], settings, photoMode, attachments: files }
+    if (settings.refine && prefs.llm === 'local' && !ready(prefs.ollama, 'llm')) return
+    const req: Request = { kind, prompt, llm: prefs.llm, provider: prefs.llm === 'local' ? prefs.ollama : prefs.provider, agentId: prefs.agent[kind], modelId: prefs.model[kind], settings, photoMode, attachments: files }
+    setPrompt(''); setFiles([])
     if (settings.refine) void refine(req, 0)
     else void make(req, prompt.trim(), kind === 'music' && settings.sound !== 'music' ? prompt.trim() : undefined)
   }
 
+  /** Goes on from the step that failed. */
+  const retry = ({ req, refined, lyrics }: Extract<Job, { stage: 'failed' }>) => void (refined ? make(req, refined, lyrics) : refine(req, 0))
+
   return {
     ...prefs, set, setTheme, setSettings, page, setPage, prompt, setPrompt, files, setFiles, setMode, photoMode, job, creations, notice, setNotice,
-    catalog, spec, link, scanning, reload, pending, setPending, accept, pick, cloudImage,
+    catalog, spec, link, scanning, known, missing, cloud, cloudModels, helper, recheck, blocked, setBlocked, menu, setMenu: (m: 'refiner' | 'model' | null) => { if (m) setPage('home'); setMenu(m) }, pending, setPending, accept, pick, cloudImage,
     pendingText: pending ? [warning(pending, device), details(pending), spec].join(' ') : '',
-    submit, refine, make, cancel,
+    submit, refine, make, retry, cancel,
     pickAgent: (id: string) => {
       const a = AGENTS.find(x => x.id === id)!
       setPrefs(o => ({ ...o, kind: a.kind, agent: { ...o.agent, [a.kind]: id } }))
@@ -193,10 +251,19 @@ function useStore() {
     /** Puts an earlier creation back into the prompt box to change it. */
     reuse: (c: Creation) => {
       cancel(); setPrompt(c.prompt); setFiles([]); setPage('home')
-      setPrefs(o => ({ ...o, kind: c.kind, settings: c.settings, agent: { ...o.agent, [c.kind]: c.agentId }, model: { ...o.model, [c.kind]: c.modelId } }))
+      setPrefs(o => ({ ...o, kind: c.kind, settings: sized(c.settings), agent: { ...o.agent, [c.kind]: c.agentId }, model: { ...o.model, [c.kind]: c.modelId } }))
     },
-    open: (c: Creation) => { abort.current?.abort(); setJob({ stage: 'done', creation: c }); setPage('home') },
+    open: (c: Creation) => { abort.current?.abort(); putBack(); setJob({ stage: 'done', creation: c }); setPage('home') },
     toggleSaved: (id: string) => setCreations(cs => cs.map(c => (c.id === id ? { ...c, saved: !c.saved } : c))),
+    /** Saves the file on this computer and keeps the creation in the library. */
+    saveFile: async (c: Creation) => {
+      try {
+        const said = await keep(c)
+        if (!said) return
+        setCreations(cs => cs.map(x => (x.id === c.id ? { ...x, saved: true } : x)))
+        setNotice(said)
+      } catch (e) { setNotice((e as Error).message) }
+    },
     remove: (id: string) => {
       setCreations(cs => cs.filter(c => c.id !== id))
       setJob(j => (j?.stage === 'done' && j.creation.id === id ? null : j))

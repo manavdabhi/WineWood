@@ -15,6 +15,12 @@ from fastapi.testclient import TestClient
 from . import main
 
 
+def png(width, height):
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), "red").save(buf, "PNG")
+    return buf.getvalue()
+
+
 class Pipeline(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -41,10 +47,15 @@ class Pipeline(unittest.TestCase):
         if path == "/system_stats":
             return httpx.Response(200, json={"devices":[{"type":"cuda","vram_total":6*2**30}]})
         if path == "/v1/images/generations":
-            self.assertEqual(json.loads(request.content)["model"], "art")
-            buf = io.BytesIO()
-            Image.new("RGB", (2,2)).save(buf, "PNG")
-            return httpx.Response(200, json={"data":[{"b64_json":base64.b64encode(buf.getvalue()).decode()}]})
+            sent = json.loads(request.content)
+            size, model = sent["size"], sent.get("model", "auto")
+            self.asked = getattr(self, "asked", []) + [(model.split("/")[-1], size)]
+            if model in main.SHAPED and model not in getattr(self, "shaped", []):
+                return httpx.Response(400, json={"error": {"message": "Unknown image model"}})
+            if getattr(self, "squares_only", False) and size != "1024x1024":
+                return httpx.Response(400, json={"error": "size"})
+            made = tuple(map(int, size.split("x"))) if model in main.SHAPED else (1024, 1024)
+            return httpx.Response(200, json={"data":[{"b64_json":base64.b64encode(png(*made)).decode()}]})
         if path in ("/api/chat", "/api/generate"):
             self.assertEqual(json.loads(request.content)["model"], getattr(self, "selected", main.MODEL))
         if path == "/v1/models":
@@ -66,7 +77,7 @@ class Pipeline(unittest.TestCase):
             item = {"filename": "output", "subfolder": "", "type": "output"}
             return httpx.Response(200, json={"pid": {"outputs": {"13": {key: [item]}}}})
         if path == "/view":
-            return httpx.Response(200, content=b"\x89PNG\r\n\x1a\n" if self.image else b"fLaC")
+            return httpx.Response(200, content=png(*getattr(self, "made", (64, 64))) if self.image else b"fLaC")
         self.assertIn(path, ["/api/generate", "/free", "/queue", "/interrupt"])
         return httpx.Response(200, json={})
 
@@ -142,6 +153,112 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(self.graph["22"]["inputs"]["text"], "edited")
             r = self.client.post("/api/generate", json=dict(self.req, modelId="workflow:../other", refined="edited", seed=8))
             self.assertEqual(r.status_code, 422)
+
+    def picture(self, **changes):
+        r = self.client.post("/api/generate", json=dict(self.req, refined="city", seed=8) | changes)
+        self.assertEqual(r.status_code, 200, r.text)
+        return Image.open(io.BytesIO(self.client.get(r.json()["mediaUrl"]).content)).size
+
+    def test_sizes(self):
+        shape = lambda w, h: {"settings": {"resolution": f"{w} × {h}"}}
+        node = lambda key: (self.graph[key]["inputs"]["width"], self.graph[key]["inputs"]["height"])
+        # HiDream draws up to four megapixels, larger is enlarged.
+        self.assertEqual(self.picture(**shape(1920, 1080)), (1920, 1080))
+        self.assertEqual(node("5"), (1920, 1088))
+        self.assertEqual(self.picture(**shape(3840, 2160)), (3840, 2160))
+        self.assertLess(node("5")[0] * node("5")[1], 4.3e6)
+        # SD 1.x starts small and is drawn again larger, SDXL starts at a megapixel.
+        sd = dict(modelId="comfy:custom.safetensors")
+        self.assertEqual(self.picture(**sd, **shape(1080, 1920)), (1080, 1920))
+        self.assertLess(max(node("4")), 850)
+        self.assertEqual(node("7"), (768, 1344))
+        self.assertEqual(self.graph["6"]["inputs"]["samples"], ["8", 0])
+        self.assertEqual(self.picture(**sd, **shape(480, 480)), (480, 480))
+        self.assertNotIn("7", self.graph)
+        xl = main.sd_graph(main.Generation(**self.req, refined="a", seed=1, **shape(3840, 2160)), "sd_xl_base.safetensors")
+        self.assertEqual((xl["4"]["inputs"]["width"], xl["4"]["inputs"]["height"]), (1344, 768))
+        self.assertNotIn("7", xl)
+        # Both passes fill one progress bar.
+        self.picture(**sd, **shape(1080, 1920))
+        main.progress.follow("two", self.graph, {"type": "progress", "data": {"node": "8", "value": 9, "max": 18}})
+        self.assertEqual(main.progress.JOBS["two"], {"stage": "creating", "value": 45, "max": 54})
+        # Cloud: the shape at one megapixel, or a square when the provider makes nothing else.
+        self.assertEqual(self.picture(modelId="cloud:art", **shape(2560, 1440)), (2560, 1440))
+        self.squares_only = True
+        self.assertEqual(self.picture(modelId="cloud:art", **shape(2560, 1440)), (2560, 1440))
+        self.assertEqual(self.asked, [("art", "1344x768"), ("art", "1344x768"), ("art", "1024x1024")])
+        for bad in ["100 × 100", "9999 × 9999", "wide"]:
+            r = self.client.post("/api/generate", json=dict(self.req, refined="a", seed=1, settings={"resolution": bad}))
+            self.assertEqual(r.status_code, 422)
+
+    def test_automatic_cloud_model_draws_the_shape(self):
+        wide, tall = ({"modelId": "cloud:", "settings": {"resolution": r}} for r in ("1280 × 720", "1080 × 1920"))
+        self.shaped = [main.SHAPED[1]]
+        self.assertEqual(self.picture(**wide), (1280, 720))
+        self.assertEqual(self.picture(**tall), (1080, 1920))
+        self.assertEqual(self.asked[:2], [("flux-2-klein-4b", "1344x768"), ("flux-2-klein-9b", "1344x768")])
+        self.assertEqual(self.asked[3], ("flux-2-klein-9b", "768x1344"))
+        # None of them there: one square, trimmed. No second one is paid for.
+        self.shaped, self.asked = [], []
+        self.assertEqual(self.picture(**wide), (1280, 720))
+        self.assertEqual([m for m, _ in self.asked], ["flux-2-klein-4b", "flux-2-klein-9b", "lucid-origin", "auto"])
+        self.asked = []
+        self.assertEqual(self.picture(modelId="cloud:", settings={"resolution": "1080 × 1080"}), (1080, 1080))
+        self.assertEqual(self.asked, [("auto", "1024x1024")])
+
+    def test_updated_files_end_the_api(self):
+        fresh, ended = main.fresh, []
+        self.assertTrue(self.client.get("/api/health").json()["current"])
+        self.assertEqual(self.client.get("/api/models/local").json()["version"], fresh.VERSION)
+        with patch.object(fresh, "stamp", lambda: {"new": 1}):
+            self.assertFalse(self.client.get("/api/health").json()["current"])
+            with patch.object(fresh, "busy", 1), self.assertRaises(TimeoutError):
+                asyncio.run(asyncio.wait_for(fresh.watch(ended.append, .01), .2))
+            asyncio.run(asyncio.wait_for(fresh.watch(ended.append, .01), 2))
+        self.assertEqual(ended, [fresh.AGAIN])
+        with self.assertRaises(TimeoutError):
+            asyncio.run(asyncio.wait_for(fresh.watch(ended.append, .01), .2))
+
+    def test_setup(self):
+        env = Path(self.temp.name)/".env"
+        env.write_text("# mine\nOLLAMA_MODEL=small:2b\nFASTLLM_KEY=old\n")
+        seen = []
+        def reply(request):
+            seen.append(str(request.url))
+            if request.url.port == 31415 and request.url.path == "/v1/models":
+                key = request.headers.get("authorization", "")
+                if key != "Bearer freellmapi-good":
+                    return httpx.Response(401, json={"error": {"type": "authentication_error"}})
+                return httpx.Response(200, json={"data": [{"id": "auto"}] + [{"id": "flux"}] * self.providers})
+            if request.url.port == 8001 and request.url.path == "/system_stats":
+                return httpx.Response(200, json={"devices": []})
+            raise httpx.ConnectError("closed", request=request)
+        self.handler, self.providers = reply, 0
+        with patch.object(main.setup, "FILE", env), patch.multiple(
+                main, GATEWAY="http://127.0.0.1:3001/v1", KEY=None, AUTH={}, COMFY="http://127.0.0.1:8188"):
+            now = self.client.get("/api/setup").json()
+            self.assertEqual(now["gateway"], {"state": "closed", "key": False, "end": "", "found": "http://127.0.0.1:31415"})
+            self.assertEqual(now["comfy"], {"ok": False, "found": "http://127.0.0.1:8001"})
+            for bad, words in [("cfut_abcdefgh123", "Cloudflare"), ("freellmapi-wrong", "did not accept"), ("a b\nX=1", "does not look")]:
+                r = self.client.post("/api/setup", json={"key": bad})
+                self.assertEqual(r.status_code, 422)
+                self.assertIn(words, r.json()["detail"])
+            self.assertIn("FASTLLM_KEY=old", env.read_text())
+            r = self.client.post("/api/setup", json={"key": " freellmapi-good "})
+            self.assertEqual(r.json()["gateway"], {"state": "empty", "key": True, "end": "good", "found": "http://127.0.0.1:31415"})
+            self.assertNotIn("freellmapi-good", r.text)
+            self.providers = 1
+            self.assertEqual(self.client.get("/api/setup").json()["gateway"]["state"], "ok")
+            self.assertEqual(self.client.get("/api/models").json()["models"], ["auto", "flux"])
+            self.assertTrue(self.client.post("/api/setup", json={"comfy": True}).json()["comfy"]["ok"])
+            text = env.read_text()
+            for line in ["# mine", "OLLAMA_MODEL=small:2b", "FASTLLM_URL=http://127.0.0.1:31415/v1", "FASTLLM_KEY=freellmapi-good", "COMFY_URL=http://127.0.0.1:8001"]:
+                self.assertIn(line, text.splitlines())
+            self.assertNotIn("old", text)
+            self.assertFalse(self.client.post("/api/setup", json={"key": ""}).json()["gateway"]["key"])
+            self.assertNotIn("FASTLLM_KEY", env.read_text())
+            r = self.client.post("/api/setup", json={"key": "freellmapi-good"}, headers={"Origin": "http://evil.example"})
+            self.assertEqual(r.status_code, 403)
 
     def test_progress(self):
         graph = {"1": {"class_type": "CheckpointLoaderSimple"}, "2": {"class_type": "CLIPTextEncode"},

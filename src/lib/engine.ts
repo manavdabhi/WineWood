@@ -3,7 +3,7 @@ import type { Progress, Refined, Request } from './types'
 
 const api = 'http://127.0.0.1:8000/api'
 
-async function call<T>(path: string, signal: AbortSignal, body?: object): Promise<T> {
+export async function call<T>(path: string, signal: AbortSignal, body?: object): Promise<T> {
   const response = await fetch(api + path, {
     signal,
     ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),

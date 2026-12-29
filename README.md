@@ -10,7 +10,7 @@ Built with [Tauri 2](https://tauri.app), React and TypeScript.
 
 You need [Node.js](https://nodejs.org) 22 or newer. The desktop app also needs [Rust and the Tauri prerequisites](https://tauri.app/start/prerequisites/).
 
-**On Windows, the easy way:** install Node.js and [Python 3.12](https://www.python.org/downloads/) (tick "Add python.exe to PATH"), then double-click `Run WineWood.bat`. It starts the API in a second window and opens the app in your browser. The first run downloads what it needs. ComfyUI and the LLM are set up separately, see the [backend guide](backend/README.md).
+**On Windows, the easy way:** install Node.js and [Python 3.12](https://www.python.org/downloads/) (tick "Add python.exe to PATH"), then double-click `Run WineWood.bat`. It starts the API in a second window and opens the app in full screen (F11 turns that on and off). The first run downloads what it needs. ComfyUI and the LLM are set up separately, see the [backend guide](backend/README.md).
 
 Or run it from a terminal:
 
@@ -36,11 +36,21 @@ To make an installer for the system you are on:
 npm run tauri build
 ```
 
+## Setting it up
+
+Open **Settings**. The **Setup** part shows what is running and what is missing, with a link or a step for each. Paste your FreeLLMAPI key there and press **Connect**: WineWood checks it, keeps it on your computer in `backend/.env`, and uses it right away. You do not have to edit any file. If something is missing when you press Generate, WineWood lists it first and keeps your prompt.
+
 ## Where things are
 
 | Path | What it holds |
 |---|---|
 | `src/lib/engine.ts` | FastAPI client for refinement, generation and model discovery |
+| `src/lib/setup.ts` | What is running, what is missing for the current choice, and the steps to fix it |
+| `src/components/Setup.tsx` | The Setup cards in Settings and the list shown when something is missing |
+| `src/pages/Viewer.tsx` | Looking at one saved image or song inside the Library |
+| `backend/setup.py` | Finds FreeLLMAPI and ComfyUI, checks the key and saves it in `backend/.env` |
+| `backend/fresh.py`, `tools/api.mjs` | Notice when the API is older than its files, for example after `git pull`, and start the new one |
+| `src/lib/sizes.ts`, `backend/sizes.py` | Ratio and quality, and the size each model draws at before the picture is brought to the chosen one |
 | `src/lib/agents.ts` | The 15 image agents and 14 song agents |
 | `src/lib/models.ts` | The models, their memory needs, and which jobs each one can do |
 | `src/store.tsx` | App state, history and the generate flow |

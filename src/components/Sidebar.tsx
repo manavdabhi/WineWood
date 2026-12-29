@@ -8,10 +8,13 @@ const NAV: [Page, string, LucideIcon][] = [
   ['models', 'Models', Box], ['settings', 'Settings', Settings], ['about', 'About', Info],
 ]
 
-const STATUS = { checking: ['Connecting', 'One moment'], on: ['Ready', 'All connected'], partly: ['Partly ready', 'See Models'], off: ['API is off', 'Start the API'] }
+const STATUS = { checking: ['Connecting', 'One moment'], on: ['Ready', 'All set to create'], partly: ['Almost ready', 'Finish the setup'], off: ['API is off', 'See how to start'] }
 
 export function Sidebar() {
-  const { page, setPage, link } = useApp()
+  const { page, setPage, link, missing, setMenu } = useApp()
+  // Nothing to install, only something to choose: say that, and open the right list.
+  const first = missing[0], choose = first && !('steps' in first) ? first : null
+  const [title, note] = choose ? ['Almost ready', choose.id === 'refiner' ? 'Choose a refiner' : 'Choose a model'] : STATUS[link]
   return (
     <aside className="sidebar">
       <svg className="hills" viewBox="0 0 157 150" preserveAspectRatio="none" aria-hidden="true">
@@ -30,9 +33,9 @@ export function Sidebar() {
           </button>
         ))}
       </Glide>
-      <button className="status" title="Open Models" onClick={() => setPage('models')}>
+      <button className="status" title={choose ? 'Choose it' : 'Open setup'} onClick={() => (choose ? setMenu(choose.id) : setPage('settings'))}>
         <i className={`dot ${link}`} />
-        <span><b>{STATUS[link][0]}</b><small>{STATUS[link][1]}</small></span>
+        <span><b>{title}</b><small>{note}</small></span>
         <Monitor size={16} />
       </button>
     </aside>

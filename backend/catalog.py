@@ -9,6 +9,8 @@ import subprocess
 import httpx
 import psutil
 
+from . import sizes
+
 
 def device():
     info = {"ram": round(psutil.virtual_memory().total / 2**30, 1),
@@ -80,7 +82,7 @@ def templates():
 
 
 def bind(graph, req):
-    width, height = map(int, req.settings.resolution.split(" × "))
+    width, height = sizes.drawn(sizes.wanted(req.settings), "custom", 16)
     values = {"$prompt": req.refined, "$seed": req.seed, "$width": width, "$height": height,
               "$lyrics": req.lyrics or "", "$duration": req.settings.length}
     for node in graph.values():
@@ -112,8 +114,9 @@ async def discover(local, comfy):
     for name in files:
         workflow, kind, memory = profile(name)
         tags.append(dict(id="comfy:"+name, name=name, kind=kind, memory=memory,
-                         workflow=workflow, photos=workflow=="hidream"))
+                         workflow=workflow, photos=workflow=="hidream",
+                         pixels=sizes.AREA["hidream" if workflow == "hidream" else "sd"][1] if kind == "image" else None))
     for uid, kind, _, _ in templates():
         tags.append(dict(id=uid, name=uid.split(":", 1)[1], kind=kind, memory=None,
-                         workflow="Custom ComfyUI", photos=False))
+                         workflow="Custom ComfyUI", photos=False, pixels=sizes.AREA["custom"][1]))
     return dict(models=tags, device=hardware, errors=errors)

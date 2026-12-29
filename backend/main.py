@@ -1,7 +1,9 @@
 """Run one Uvicorn worker on loopback. ComfyUI is dedicated to WineWood."""
 import asyncio
 import base64
+import contextlib
 import io
+import json
 import os
 from pathlib import Path
 from typing import Literal
@@ -14,11 +16,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.concurrency import run_in_threadpool
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import catalog, progress
+from . import catalog, fresh, progress, setup, sizes
 from .graphs import image_graph, music_graph, sd_graph
 
 ROOT = Path(__file__).resolve().parent
@@ -29,7 +31,18 @@ LOCAL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:9b")
 ORIGINS = ["http://localhost:1420", "http://127.0.0.1:1420", "tauri://localhost",
            "http://tauri.localhost", "https://tauri.localhost", "http://localhost:8000", "http://127.0.0.1:8000"]
-app = FastAPI(title="WineWood")
+
+
+@contextlib.asynccontextmanager
+async def lifespan(app):
+    # Only start.cmd can start it again, so only then may it end by itself.
+    task = asyncio.create_task(fresh.watch()) if os.getenv("WINEWOOD_RESTART") else None
+    yield
+    if task:
+        task.cancel()
+
+
+app = FastAPI(title="WineWood", lifespan=lifespan)
 gpu = asyncio.Lock()
 
 
@@ -46,7 +59,12 @@ class Guard:
                 reply = JSONResponse({"detail": "Origin denied"}, 403)
             elif int(headers.get("content-length", 0)) > 30_000_000:
                 reply = JSONResponse({"detail": "Attachments exceed request size"}, 413)
-        await reply(scope, receive, send)
+        working = scope["type"] == "http" and scope["method"] == "POST"
+        fresh.busy += working
+        try:
+            await reply(scope, receive, send)
+        finally:
+            fresh.busy -= working
 
 
 app.add_middleware(Guard)
@@ -56,7 +74,7 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1
 
 
 class Settings(BaseModel):
-    resolution: Literal["1024 × 1024", "1280 × 720", "720 × 1280", "1536 × 1024", "1024 × 1536", "2048 × 2048"] = "1024 × 1024"
+    resolution: str = Field(default="1024 × 1024", pattern=r"^[0-9]{3,4} × [0-9]{3,4}$")
     quality: Literal["Draft", "Standard", "High"] = "High"
     sound: Literal["both", "music", "voice"] = "both"
     language: str = Field(default="English", max_length=40)
@@ -64,6 +82,14 @@ class Settings(BaseModel):
     enhance: bool = False
     rag: bool = True
     refine: bool = True
+
+    @field_validator("resolution")
+    @classmethod
+    def sensible(cls, value):
+        width, height = map(int, value.split(" × "))
+        if min(width, height) < 256 or width * height > 12_000_000:
+            raise ValueError("Choose a size from 256 pixels up to 12 megapixels")
+        return value
 
 
 class Input(BaseModel):
@@ -124,7 +150,7 @@ async def malformed(request, exc):
 @app.get("/api/health")
 async def health():
     return {"status": "ok", "gateway": "OpenAI-compatible",
-            "catalog": "/api/models/local"}
+            "catalog": "/api/models/local", "current": fresh.stamp() == fresh.STARTED}
 
 
 GATEWAY = os.getenv("FASTLLM_URL", os.getenv("FREELLMAPI_URL", "http://127.0.0.1:3001")).rstrip("/")
@@ -134,9 +160,39 @@ KEY = os.getenv("FASTLLM_KEY") or os.getenv("FREELLMAPI_API_KEY")
 AUTH = {"Authorization": f"Bearer {KEY}"} if KEY else {}
 
 
+class SetupChange(BaseModel):
+    key: str | None = Field(default=None, max_length=400)
+    comfy: bool = False
+
+
+@app.get("/api/setup")
+async def setup_status():
+    return await setup.status(GATEWAY, KEY, COMFY)
+
+
+@app.post("/api/setup")
+async def change_setup(change: SetupChange):
+    """Save a FreeLLMAPI key or the ComfyUI address in .env and use it right away. Keys are never sent back."""
+    global GATEWAY, KEY, AUTH, COMFY
+    try:
+        if change.comfy:
+            COMFY = await setup.add_comfy()
+        elif change.key:
+            GATEWAY, KEY = await setup.add_key(change.key, GATEWAY)
+        else:
+            setup.store(FASTLLM_KEY="", FREELLMAPI_API_KEY="")
+            KEY = None
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    except OSError as e:
+        raise HTTPException(500, "Cannot write backend/.env. Check that the WineWood folder is not read-only.") from e
+    AUTH = {"Authorization": f"Bearer {KEY}"} if KEY else {}
+    return await setup_status()
+
+
 @app.get("/api/models/local")
 async def local_models():
-    return await catalog.discover(LOCAL, COMFY)
+    return await catalog.discover(LOCAL, COMFY) | {"version": fresh.VERSION}
 
 
 @app.get("/api/models")
@@ -257,12 +313,14 @@ async def render(client, req, request):
         data = await run_in_threadpool(photo_bytes, encoded)
         uploaded = await post(client, COMFY+"/upload/image", files={"image": (uuid4().hex+".png", data, "image/png")})
         photos.append(uploaded.json()["name"])
-    image = req.kind == "image"
+    image, size = req.kind == "image", sizes.wanted(req.settings)
     if req.modelId.startswith("workflow:"):
         template = next((t for t in catalog.templates() if t[0] == req.modelId and t[1] == req.kind), None)
         if not template or req.photos:
             raise HTTPException(422, "Workflow missing or incompatible with this request")
         _, _, graph, output = template
+        if '"$width"' not in json.dumps(graph):
+            size = None  # The workflow has a size of its own.
         graph = catalog.bind(graph, req)
     elif workflow == "sd":
         graph = sd_graph(req, checkpoint)
@@ -299,6 +357,11 @@ async def render(client, req, request):
     data = (await client.get(COMFY+"/view", params=params)).raise_for_status().content
     if not data.startswith(b"\x89PNG\r\n\x1a\n" if image else b"fLaC"):
         raise HTTPException(502, "Unexpected ComfyUI file format")
+    if image and size:
+        try:
+            data = await run_in_threadpool(sizes.finish, data, size)
+        except (OSError, Image.DecompressionBombError) as e:
+            raise HTTPException(502, "Unexpected ComfyUI file format") from e
     return await save_output(data, image, req)
 
 
@@ -310,23 +373,51 @@ async def save_output(data, image, req):
     return {"id": str(uid), "mediaUrl": f"/api/media/{uid}", "seed": req.seed}
 
 
+# Cloudflare models that draw the shape they are asked for, cheapest first. FLUX.1 Schnell, which automatic
+# routing often picks, only makes squares. A gateway without one of these refuses its name at once.
+SHAPED = ("@cf/black-forest-labs/flux-2-klein-4b", "@cf/black-forest-labs/flux-2-klein-9b", "@cf/leonardo/lucid-origin")
+
+
 async def cloud_image(req):
-    body = {"prompt": req.refined, "size": req.settings.resolution.replace(" × ", "x"),
-            "response_format": "b64_json", "n": 1}
-    model = req.modelId.removeprefix("cloud:")
-    if model:
-        body["model"] = model
+    size = sizes.wanted(req.settings)
+    shape, square = "{}x{}".format(*sizes.drawn(size, "cloud")), "1024x1024"
+    body = {"prompt": req.refined, "response_format": "b64_json", "n": 1}
     if req.photos:
         body["image"] = [base64.b64encode(await run_in_threadpool(photo_bytes, p)).decode()
                          for p in req.photos]
         body["prompt"] = f"Photo mode: {req.photoMode}. {req.refined}"
+    model = req.modelId.removeprefix("cloud:")
+    tries = [(model, shape)]
+    if shape != square:
+        if not model and not req.photos:
+            tries = [(name, shape) for name in SHAPED] + tries
+        tries.append((model, square))  # Some providers refuse every other size.
+    spare = error = None
     async with httpx.AsyncClient(timeout=300, trust_env=False) as client:
-        response = await post(client, GATEWAY+"/images/generations", headers=AUTH, json=body)
-        try:
-            data = await run_in_threadpool(photo_bytes, response.json()["data"][0]["b64_json"])
-        except (KeyError, IndexError, TypeError, HTTPException) as exc:
-            raise HTTPException(502, "FreeLLMAPI returned no usable image") from exc
-        return await save_output(data, True, req)
+        for name, asked in tries:
+            if spare and (name not in SHAPED or asked == square):
+                break  # A square is already here. Another one would not be any wider.
+            try:
+                response = await post(client, GATEWAY+"/images/generations", headers=AUTH,
+                                      json=body | {"size": asked} | ({"model": name} if name else {}))
+                data = await run_in_threadpool(photo_bytes, response.json()["data"][0]["b64_json"])
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code in (401, 403) or (name == model and e.response.status_code not in (400, 422)):
+                    raise
+                error = e
+                continue
+            except (KeyError, IndexError, TypeError, HTTPException) as e:
+                error = HTTPException(502, "FreeLLMAPI returned no usable image")
+                error.__cause__ = e
+                continue
+            if sizes.fits(data, size):
+                spare = data
+                break
+            spare = spare or data
+    if not spare:
+        raise error
+    # Whatever is left over at the sides or the top is trimmed, so the ratio always holds.
+    return await save_output(await run_in_threadpool(sizes.finish, spare, size), True, req)
 
 
 @app.post("/api/generate")

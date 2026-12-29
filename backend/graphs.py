@@ -3,6 +3,8 @@ image_hidream_o1 and audio_ace_step_1_5_checkpoint.
 """
 import os
 
+from . import sizes
+
 LANG = dict(zip(
     "English Hindi Punjabi Bengali Tamil Telugu Urdu Sanskrit Nepali Chinese Arabic Azerbaijani Bulgarian Catalan Croatian Czech Danish Dutch Finnish French German Greek Haitian_Creole Hebrew Hungarian Icelandic Indonesian Italian Japanese Korean Latin Lithuanian Malay Norwegian Persian Polish Portuguese Romanian Russian Serbian Slovak Spanish Swahili Swedish Thai Turkish Ukrainian Vietnamese Cantonese Tagalog".split(),
     "en hi pa bn ta te ur sa ne zh ar az bg ca hr cs da nl fi fr de el ht he hu is id it ja ko la lt ms no fa pl pt ro ru sr sk es sw sv th tr uk vi yue tl".split(),
@@ -15,15 +17,14 @@ def node(name, **inputs):
 
 
 def image_graph(job, photos):
-    width, height = map(int, job.settings.resolution.split(" × "))
+    width, height = sizes.drawn(sizes.wanted(job.settings), "hidream", 32)
     steps = {"Draft": 16, "Standard": 28, "High": 40}[job.settings.quality]
     graph = {
         "1": node("CheckpointLoaderSimple", ckpt_name=os.getenv("HIDREAM_CHECKPOINT", "hidream_o1_image_bf16.safetensors")),
         "2": node("CLIPTextEncode", clip=["1", 1], text=job.refined),
         "3": node("CLIPTextEncode", clip=["1", 1], text=""),
         "4": node("ModelNoiseScale", model=["1", 0], noise_scale=8.0),
-        "5": node("EmptyHiDreamO1LatentImage", width=(width+31)//32*32,
-                  height=(height+31)//32*32, batch_size=1),
+        "5": node("EmptyHiDreamO1LatentImage", width=width, height=height, batch_size=1),
         "6": node("BasicScheduler", model=["4", 0], scheduler="normal", steps=steps, denoise=1.0),
         "7": node("KSamplerSelect", sampler_name="dpmpp_2m_sde_gpu"),
         "8": node("SamplerCustom", model=["4", 0], positive=["2", 0], negative=["3", 0],
@@ -46,9 +47,7 @@ def image_graph(job, photos):
         instruction = {"edit": "Edit the input photo.", "merge": "Combine both photos.",
                        "reference": "Use the second photo as a reference for the first."}
         graph["2"]["inputs"]["text"] = instruction[job.photoMode] + " " + job.refined
-    graph["12"] = node("ImageScale", image=["9", 0], upscale_method="lanczos",
-                       width=width, height=height, crop="center")
-    graph["13"] = node("SaveImage", images=["12", 0], filename_prefix="WineWood")
+    graph["13"] = node("SaveImage", images=["9", 0], filename_prefix="WineWood")
     return graph
 
 
@@ -74,16 +73,26 @@ def music_graph(job):
 
 def sd_graph(job, checkpoint):
     """Standard single-file SD 1.x / SDXL text-to-image workflow."""
-    width, height = map(int, job.settings.resolution.split(" × "))
-    return {
+    size, family = sizes.wanted(job.settings), sizes.family(checkpoint)
+    steps = {"Draft": 12, "Standard": 24, "High": 36}[job.settings.quality]
+    full = sizes.drawn(size, family)
+    # SD 1.x repeats the subject when it starts large, so it lays the picture out small first.
+    first = sizes.scale(size, sizes.AREA["sd"][0], 64) if family == "sd" else full
+    graph = {
         "1": node("CheckpointLoaderSimple", ckpt_name=checkpoint),
         "2": node("CLIPTextEncode", clip=["1", 1], text=job.refined),
         "3": node("CLIPTextEncode", clip=["1", 1], text=""),
-        "4": node("EmptyLatentImage", width=width, height=height, batch_size=1),
-        "5": node("KSampler", model=["1", 0], seed=job.seed,
-                  steps={"Draft": 12, "Standard": 24, "High": 36}[job.settings.quality],
+        "4": node("EmptyLatentImage", width=first[0], height=first[1], batch_size=1),
+        "5": node("KSampler", model=["1", 0], seed=job.seed, steps=steps,
                   cfg=6., sampler_name="euler", scheduler="normal", positive=["2", 0],
                   negative=["3", 0], latent_image=["4", 0], denoise=1.),
-        "13": node("SaveImage", images=["6", 0], filename_prefix="WineWood"),
         "6": node("VAEDecode", samples=["5", 0], vae=["1", 2]),
+        "13": node("SaveImage", images=["6", 0], filename_prefix="WineWood"),
     }
+    if full[0] * full[1] > first[0] * first[1] * 1.2:
+        graph["7"] = node("LatentUpscale", samples=["5", 0], upscale_method="nearest-exact",
+                          width=full[0], height=full[1], crop="disabled")
+        graph["8"] = node("KSampler", **graph["5"]["inputs"] | dict(
+            steps=steps // 2, latent_image=["7", 0], denoise=.55))
+        graph["6"]["inputs"]["samples"] = ["8", 0]
+    return graph

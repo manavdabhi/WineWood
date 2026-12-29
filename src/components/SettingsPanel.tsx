@@ -1,6 +1,7 @@
 import { ChevronDown, Settings as Gear, Zap } from 'lucide-react'
 import { useId, type ReactNode } from 'react'
 import { LANGUAGES } from '../lib/models'
+import { RATIOS, SIZES } from '../lib/sizes'
 import type { Settings, Sound } from '../lib/types'
 import { useApp } from '../store'
 import { Glide } from './Glide'
@@ -18,23 +19,28 @@ function Pick<T extends string | number>({ label, value, options, onChange }: { 
 }
 const same = (list: string[]) => list.map(x => [x, x] as [string, string])
 const SOUNDS: [Sound, string][] = [['both', 'Both'], ['music', 'Music'], ['voice', 'Voice']]
+/** Cloud image models mostly draw about one megapixel. */
+const CLOUD = 1024 * 1024
 const LENGTHS: [number, string][] = [[30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [180, '3 minutes'], [240, '4 minutes'], [360, '6 minutes'], [600, '10 minutes']]
 
 export function SettingsPanel({ open, onToggle }: { open: boolean; onToggle: () => void }) {
-  const { kind, settings: s, setSettings, llm, model, link } = useApp()
+  const { kind, settings: s, setSettings, llm, model, link, catalog } = useApp()
+  const chosen = catalog.models.find(m => m.id === model.image), cloud = model.image.startsWith('cloud:')
+  const [w, h] = s.resolution.split(' × ').map(Number), most = cloud ? CLOUD : chosen?.pixels, enlarged = !!most && w * h > most * 1.15
   const row = (k: keyof Settings & ('rag' | 'refine' | 'enhance'), label: string): ReactNode => <Switch label={label} on={s[k]} onChange={v => setSettings({ [k]: v })} />
   return (
     <aside className={open ? 'card panel' : 'card panel shut'} aria-label="Generation settings">
       <button className="head" aria-expanded={open} onClick={onToggle}>
         <Gear size={18} /><b>Generation Settings</b>
+        {kind === 'image' && <small className="dims" title={enlarged ? 'The model draws it smaller, then WineWood enlarges it to this size.' : 'The size of the finished image'}>{s.resolution}{enlarged && ', enlarged'}</small>}
         <span className="power"><Zap size={15} fill="currentColor" strokeWidth={0} /><small>Powered by</small>{model[kind].startsWith('cloud:') ? 'FreeLLMAPI images' : llm === 'api' && s.refine ? 'FreeLLMAPI + ComfyUI' : 'Local models'}<i className={`dot ${link}`} /></span>
         <ChevronDown size={17} className="chev" />
       </button>
       <div className="fold" inert={!open}><div>
         <div className="knobs" key={kind}>
           {kind === 'image' ? <>
-            <Pick label="Resolution" value={s.resolution} options={same(['1024 × 1024', '1280 × 720', '720 × 1280', '1536 × 1024', '1024 × 1536', '2048 × 2048'])} onChange={v => setSettings({ resolution: v })} />
-            <Pick label="Quality" value={s.quality} options={same(['Draft', 'Standard', 'High'])} onChange={v => setSettings({ quality: v as Settings['quality'] })} />
+            <Pick label="Ratio" value={s.ratio} options={RATIOS} onChange={ratio => setSettings({ ratio })} />
+            <Pick label="Quality" value={s.size} options={(Object.keys(SIZES) as Settings['size'][]).map(x => [x, x])} onChange={size => setSettings({ size })} />
           </> : <>
             <Glide className="seg" role="group" aria-label="Sound: voice and music, music only, or voice only">
                 {SOUNDS.map(([v, t]) => <button key={v} className={s.sound === v ? 'on' : ''} aria-pressed={s.sound === v} title={{ both: 'Voice and music', music: 'Music only', voice: 'Voice only' }[v]} onClick={() => setSettings({ sound: v })}>{t}</button>)}
@@ -43,7 +49,7 @@ export function SettingsPanel({ open, onToggle }: { open: boolean; onToggle: () 
             <Pick label="Length" value={s.length} options={LENGTHS} onChange={v => setSettings({ length: v })} />
           </>}
           <i className="split" />
-          {row('rag', 'Include document text')}{row('refine', 'Refine Prompt')}{kind === 'image' && !model.image.startsWith('cloud:') && row('enhance', 'Smooth image seams')}
+          {row('rag', 'Include document text')}{row('refine', 'Refine Prompt')}{kind === 'image' && chosen?.workflow === 'hidream' && row('enhance', 'Smooth image seams')}
         </div>
       </div></div>
     </aside>

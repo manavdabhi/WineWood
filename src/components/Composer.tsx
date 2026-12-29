@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, type ChangeEvent } from 'react'
 import type { Attachment, Kind } from '../lib/types'
 import { useApp } from '../store'
 import { Glide } from './Glide'
-import { AgentPicker, ModelPicker } from './Pickers'
+import { AgentPicker, ModelPicker, RefinerPicker } from './Pickers'
 import { usePopover } from './usePopover'
 
 const KINDS: [Kind, string, typeof Image][] = [['image', 'Image generation', Image], ['music', 'Music generation', Music]]
@@ -82,7 +82,8 @@ export function Composer({ panel, onPanel }: { panel: boolean; onPanel: () => vo
         <div className="write">
           <Sparkles className="spark" size={25} fill="currentColor" strokeWidth={1.2} />
           <textarea ref={box} id="prompt" value={prompt} aria-label="Your prompt" onChange={e => setPrompt(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !busy) { e.preventDefault(); submit() } }} />
+            enterKeyHint="send"
+            onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }} />
         </div>
         {shown.length > 0 && (
           <div className="files">
@@ -103,8 +104,9 @@ export function Composer({ panel, onPanel }: { panel: boolean; onPanel: () => vo
           <div className="actions">
             <button className="pill opt" aria-expanded={panel} onClick={onPanel} title={panel ? 'Hide settings' : 'Show settings'}><SlidersHorizontal size={16} /><span>Options</span></button>
             <span title="Agent integration coming soon"><AgentPicker /></span>
+            <RefinerPicker />
             <ModelPicker />
-            <button className="primary" disabled={!prompt.trim() || busy} onClick={submit} title="Ctrl + Enter"><Play size={16} fill="currentColor" />Generate</button>
+            <button className="primary" disabled={!prompt.trim() || busy} onClick={submit} title="Enter to generate, Shift + Enter for a new line"><Play size={16} fill="currentColor" />Generate</button>
           </div>
         </div>
       </section>

@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, type CSSProperties } from 'react'
 import { Backdrop } from './components/Backdrop'
 import { Progress } from './components/Progress'
+import { MissingDialog } from './components/Setup'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import { usePresence } from './components/usePresence'
-import { desktop } from './lib/desktop'
 import { About } from './pages/About'
 import { Agents } from './pages/Agents'
 import { Gallery } from './pages/Gallery'
@@ -22,20 +22,18 @@ export function App() {
     if (pending) dialog.current?.showModal()
     else dialog.current?.close()
   }, [pending])
-  // In a browser the app sits in a frame like a desktop window; in the desktop app it fills the real one.
-  const [full, setFull] = useState(desktop)
   // Pages arrive from the direction the sidebar highlight is travelling.
   const move = useRef({ page, from: 1 })
   if (move.current.page !== page) move.current = { page, from: ORDER.indexOf(page) > ORDER.indexOf(move.current.page) ? 1 : -1 }
   const toast = usePresence(!!notice, 220), words = useRef('')
   if (notice) words.current = notice
   return (
-    <div className={full ? 'desk full' : 'desk'}>
+    <div className="desk">
       <div className="window">
         <Backdrop />
         <Sidebar />
         <div className="body">
-          <TopBar full={full} onToggleFull={() => setFull(f => !f)} />
+          <TopBar />
           <div className="deck">
           <main key={page} className={`page page-${page}`} style={{ '--from': move.current.from } as CSSProperties}>
             {page === 'home' && <Home />}
@@ -56,6 +54,7 @@ export function App() {
             <button className="pill" onClick={() => setPending(null)}>Cancel</button>{' '}
             <button className="primary" onClick={() => accept(pending)}>Use anyway</button></>}
         </dialog>
+        <MissingDialog />
         {toast.shown && <button className={toast.leaving ? 'toast leaving' : 'toast'} role="status" onClick={() => setNotice('')}>{words.current}</button>}
       </div>
     </div>
