@@ -6,6 +6,7 @@ import { engine, jobProgress, localModels } from './lib/engine'
 import { keep } from './lib/keep'
 import { warning, details, type Catalog, type Model } from './lib/models'
 import { newSeed } from './lib/rng'
+import { askCloud, askHelper, looksLikeKey, missing as findMissing, type Cloud, type Helper } from './lib/setup'
 import type { Attachment, Creation, Kind, PhotoMode, Progress, Refined, Request, Settings, Theme } from './lib/types'
 
 export type Page = 'home' | 'library' | 'recent' | 'agents' | 'models' | 'settings' | 'about'
@@ -48,6 +49,8 @@ function save(key: string, value: unknown) {
 }
 function loadPrefs(): Prefs {
   const p = load<Partial<Prefs>>('ww.prefs', {})
+  // A key pasted where the cloud model's name goes is not kept.
+  if (p.model?.image && looksLikeKey(p.model.image.replace(/^cloud:/, ''))) p.model.image = 'cloud:'
   return { ...DEFAULTS, ...p, provider: ['Claude', 'GPT', 'Gemini', 'Other'].includes(p.provider ?? '') ? '' : p.provider ?? '', agent: { ...DEFAULTS.agent, ...p.agent }, model: { ...DEFAULTS.model, ...p.model }, settings: { ...DEFAULTS.settings, ...p.settings } }
 }
 
@@ -62,6 +65,14 @@ function useStore() {
   const [notice, setNotice] = useState('')
   const [catalog, setCatalog] = useState<Catalog>({ models: [], errors: [], device: NOTHING })
   const [scanning, setScanning] = useState(true)
+  const [cloud, setCloud] = useState<Cloud>('unknown')
+  const [cloudModels, setCloudModels] = useState<string[]>([])
+  const [helper, setHelper] = useState<Helper | null>(null)
+  const [again, setAgain] = useState(0)
+  /** Generate was pressed while something is missing. */
+  const [blocked, setBlocked] = useState(false)
+  /** A picker beside the prompt that something else asked to open. */
+  const [menu, setMenu] = useState<'refiner' | 'model' | null>(null)
   const [pending, setPending] = useState<Model | null>(null)
   const [approved, setApproved] = useState<string[]>([])
   const abort = useRef<AbortController | null>(null)
@@ -95,13 +106,16 @@ function useStore() {
   const device = catalog.device
   const spec = [device.gpu ?? 'GPU unknown', device.vram ? device.vram.toFixed(1)+' GB VRAM' : 'VRAM unknown',
     device.ram ? device.ram.toFixed(1)+' GB RAM' : 'RAM unknown'].join(' · ')
-  const link: 'checking' | 'on' | 'partly' | 'off' = scanning ? 'checking' : catalog.errors[0]?.startsWith('Cannot reach WineWood') ? 'off' : catalog.errors.length ? 'partly' : 'on'
+  const off = !scanning && !!catalog.errors[0]?.startsWith('Cannot reach WineWood')
+  const known = { catalog, off, cloud, helper }
+  const missing = scanning ? [] : findMissing(known, { kind, refine: settings.refine, llm: prefs.llm, ollama: prefs.ollama, model: prefs.model[kind] })
+  const link: 'checking' | 'on' | 'partly' | 'off' = scanning ? 'checking' : off ? 'off' : missing.length ? 'partly' : 'on'
 
   // Models, services and hardware are looked up again and again, so nothing ever needs a refresh by hand.
   // Quickly while the API is starting or the lists are on screen, slowly once all is well, never during a job.
-  const looking = page === 'settings' || page === 'models'
+  const looking = page === 'settings' || page === 'models' || blocked
   const pace = useRef({ wait: 0, busy: false })
-  pace.current = { wait: link === 'off' ? 2000 : looking ? 5000 : link === 'on' ? 20000 : 8000, busy: job?.stage === 'refining' || job?.stage === 'making' }
+  pace.current = { wait: link === 'off' ? 2000 : looking ? 4000 : link === 'on' ? 20000 : 8000, busy: job?.stage === 'refining' || job?.stage === 'making' }
   useEffect(() => {
     const c = new AbortController()
     let timer = 0, running = false, last = 0
@@ -110,9 +124,10 @@ function useStore() {
       clearTimeout(timer)
       if (!document.hidden && !pace.current.busy) {
         running = true
-        const [data, h] = await Promise.all([
-          localModels(AbortSignal.any([c.signal, AbortSignal.timeout(20000)])).catch((e: Error): Catalog => ({ models: [], errors: [e.message], device: NOTHING })),
-          hardware(),
+        const signal = AbortSignal.any([c.signal, AbortSignal.timeout(20000)])
+        const [data, h, web, found] = await Promise.all([
+          localModels(signal).catch((e: Error): Catalog => ({ models: [], errors: [e.message], device: NOTHING })),
+          hardware(), askCloud(signal), looking ? askHelper(signal) : null,
         ])
         running = false; last = Date.now()
         if (c.signal.aborted) return
@@ -121,6 +136,8 @@ function useStore() {
           if (data.device === NOTHING) data.device = old.device
           return JSON.stringify(old) === JSON.stringify(data) ? old : data
         })
+        setCloud(web.cloud); setCloudModels(old => (old.join() === web.list.join() ? old : web.list))
+        if (looking) setHelper(old => (JSON.stringify(old) === JSON.stringify(found) ? old : found))
         setScanning(false)
       }
       timer = window.setTimeout(look, pace.current.wait)
@@ -129,7 +146,8 @@ function useStore() {
     void look()
     addEventListener('focus', back); document.addEventListener('visibilitychange', back)
     return () => { c.abort(); clearTimeout(timer); removeEventListener('focus', back); document.removeEventListener('visibilitychange', back) }
-  }, [looking])
+  }, [looking, again])
+  const recheck = useCallback(() => setAgain(n => n + 1), [])
 
   const accept = (m: Model) => {
     setApproved(a => [...a, m.kind + ':' + m.id])
@@ -165,7 +183,9 @@ function useStore() {
   }
   const cancel = () => { abort.current?.abort(); putBack(); setJob(null) }
   const failed = (req: Request, signal: AbortSignal, refined?: string, lyrics?: string) => (e: unknown) => {
-    if (!signal.aborted) setJob({ stage: 'failed', req, refined, lyrics, message: e instanceof Error ? e.message : String(e) })
+    if (signal.aborted) return
+    recheck()
+    setJob({ stage: 'failed', req, refined, lyrics, message: e instanceof Error ? e.message : String(e) })
   }
 
   /** Asks how a job is going for as long as it is the one being made. */
@@ -204,7 +224,8 @@ function useStore() {
     } catch (e) { failed(req, signal)(e) }
   }
   const submit = () => {
-    if (!prompt.trim()) return
+    if (!prompt.trim() || job?.stage === 'refining' || job?.stage === 'making') return
+    if (missing.length) { setBlocked(true); return }
     if (!ready(prefs.model[kind], kind, !!photoMode)) return
     if (settings.refine && prefs.llm === 'local' && !ready(prefs.ollama, 'llm')) return
     const req: Request = { kind, prompt, llm: prefs.llm, provider: prefs.llm === 'local' ? prefs.ollama : prefs.provider, agentId: prefs.agent[kind], modelId: prefs.model[kind], settings, photoMode, attachments: files }
@@ -218,7 +239,7 @@ function useStore() {
 
   return {
     ...prefs, set, setTheme, setSettings, page, setPage, prompt, setPrompt, files, setFiles, setMode, photoMode, job, creations, notice, setNotice,
-    catalog, spec, link, scanning, pending, setPending, accept, pick, cloudImage,
+    catalog, spec, link, scanning, known, missing, cloud, cloudModels, helper, recheck, blocked, setBlocked, menu, setMenu: (m: 'refiner' | 'model' | null) => { if (m) setPage('home'); setMenu(m) }, pending, setPending, accept, pick, cloudImage,
     pendingText: pending ? [warning(pending, device), details(pending), spec].join(' ') : '',
     submit, refine, make, retry, cancel,
     pickAgent: (id: string) => {

@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import catalog, progress
+from . import catalog, progress, setup
 from .graphs import image_graph, music_graph, sd_graph
 
 ROOT = Path(__file__).resolve().parent
@@ -132,6 +132,36 @@ if not GATEWAY.endswith("/v1"):
     GATEWAY += "/v1"
 KEY = os.getenv("FASTLLM_KEY") or os.getenv("FREELLMAPI_API_KEY")
 AUTH = {"Authorization": f"Bearer {KEY}"} if KEY else {}
+
+
+class SetupChange(BaseModel):
+    key: str | None = Field(default=None, max_length=400)
+    comfy: bool = False
+
+
+@app.get("/api/setup")
+async def setup_status():
+    return await setup.status(GATEWAY, KEY, COMFY)
+
+
+@app.post("/api/setup")
+async def change_setup(change: SetupChange):
+    """Save a FreeLLMAPI key or the ComfyUI address in .env and use it right away. Keys are never sent back."""
+    global GATEWAY, KEY, AUTH, COMFY
+    try:
+        if change.comfy:
+            COMFY = await setup.add_comfy()
+        elif change.key:
+            GATEWAY, KEY = await setup.add_key(change.key, GATEWAY)
+        else:
+            setup.store(FASTLLM_KEY="", FREELLMAPI_API_KEY="")
+            KEY = None
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    except OSError as e:
+        raise HTTPException(500, "Cannot write backend/.env. Check that the WineWood folder is not read-only.") from e
+    AUTH = {"Authorization": f"Bearer {KEY}"} if KEY else {}
+    return await setup_status()
 
 
 @app.get("/api/models/local")

@@ -143,6 +143,47 @@ class Pipeline(unittest.TestCase):
             r = self.client.post("/api/generate", json=dict(self.req, modelId="workflow:../other", refined="edited", seed=8))
             self.assertEqual(r.status_code, 422)
 
+    def test_setup(self):
+        env = Path(self.temp.name)/".env"
+        env.write_text("# mine\nOLLAMA_MODEL=small:2b\nFASTLLM_KEY=old\n")
+        seen = []
+        def reply(request):
+            seen.append(str(request.url))
+            if request.url.port == 31415 and request.url.path == "/v1/models":
+                key = request.headers.get("authorization", "")
+                if key != "Bearer freellmapi-good":
+                    return httpx.Response(401, json={"error": {"type": "authentication_error"}})
+                return httpx.Response(200, json={"data": [{"id": "auto"}] + [{"id": "flux"}] * self.providers})
+            if request.url.port == 8001 and request.url.path == "/system_stats":
+                return httpx.Response(200, json={"devices": []})
+            raise httpx.ConnectError("closed", request=request)
+        self.handler, self.providers = reply, 0
+        with patch.object(main.setup, "FILE", env), patch.multiple(
+                main, GATEWAY="http://127.0.0.1:3001/v1", KEY=None, AUTH={}, COMFY="http://127.0.0.1:8188"):
+            now = self.client.get("/api/setup").json()
+            self.assertEqual(now["gateway"], {"state": "closed", "key": False, "end": "", "found": "http://127.0.0.1:31415"})
+            self.assertEqual(now["comfy"], {"ok": False, "found": "http://127.0.0.1:8001"})
+            for bad, words in [("cfut_abcdefgh123", "Cloudflare"), ("freellmapi-wrong", "did not accept"), ("a b\nX=1", "does not look")]:
+                r = self.client.post("/api/setup", json={"key": bad})
+                self.assertEqual(r.status_code, 422)
+                self.assertIn(words, r.json()["detail"])
+            self.assertIn("FASTLLM_KEY=old", env.read_text())
+            r = self.client.post("/api/setup", json={"key": " freellmapi-good "})
+            self.assertEqual(r.json()["gateway"], {"state": "empty", "key": True, "end": "good", "found": "http://127.0.0.1:31415"})
+            self.assertNotIn("freellmapi-good", r.text)
+            self.providers = 1
+            self.assertEqual(self.client.get("/api/setup").json()["gateway"]["state"], "ok")
+            self.assertEqual(self.client.get("/api/models").json()["models"], ["auto", "flux"])
+            self.assertTrue(self.client.post("/api/setup", json={"comfy": True}).json()["comfy"]["ok"])
+            text = env.read_text()
+            for line in ["# mine", "OLLAMA_MODEL=small:2b", "FASTLLM_URL=http://127.0.0.1:31415/v1", "FASTLLM_KEY=freellmapi-good", "COMFY_URL=http://127.0.0.1:8001"]:
+                self.assertIn(line, text.splitlines())
+            self.assertNotIn("old", text)
+            self.assertFalse(self.client.post("/api/setup", json={"key": ""}).json()["gateway"]["key"])
+            self.assertNotIn("FASTLLM_KEY", env.read_text())
+            r = self.client.post("/api/setup", json={"key": "freellmapi-good"}, headers={"Origin": "http://evil.example"})
+            self.assertEqual(r.status_code, 403)
+
     def test_progress(self):
         graph = {"1": {"class_type": "CheckpointLoaderSimple"}, "2": {"class_type": "CLIPTextEncode"},
                  "4": {"class_type": "EmptyLatentImage"}, "8": {"class_type": "KSampler"}, "9": {"class_type": "VAEDecode"}}

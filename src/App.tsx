@@ -1,6 +1,7 @@
 import { useEffect, useRef, type CSSProperties } from 'react'
 import { Backdrop } from './components/Backdrop'
 import { Progress } from './components/Progress'
+import { MissingDialog } from './components/Setup'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import { usePresence } from './components/usePresence'
@@ -53,6 +54,7 @@ export function App() {
             <button className="pill" onClick={() => setPending(null)}>Cancel</button>{' '}
             <button className="primary" onClick={() => accept(pending)}>Use anyway</button></>}
         </dialog>
+        <MissingDialog />
         {toast.shown && <button className={toast.leaving ? 'toast leaving' : 'toast'} role="status" onClick={() => setNotice('')}>{words.current}</button>}
       </div>
     </div>

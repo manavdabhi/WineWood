@@ -36,11 +36,19 @@ To make an installer for the system you are on:
 npm run tauri build
 ```
 
+## Setting it up
+
+Open **Settings**. The **Setup** part shows what is running and what is missing, with a link or a step for each. Paste your FreeLLMAPI key there and press **Connect**: WineWood checks it, keeps it on your computer in `backend/.env`, and uses it right away. You do not have to edit any file. If something is missing when you press Generate, WineWood lists it first and keeps your prompt.
+
 ## Where things are
 
 | Path | What it holds |
 |---|---|
 | `src/lib/engine.ts` | FastAPI client for refinement, generation and model discovery |
+| `src/lib/setup.ts` | What is running, what is missing for the current choice, and the steps to fix it |
+| `src/components/Setup.tsx` | The Setup cards in Settings and the list shown when something is missing |
+| `src/pages/Viewer.tsx` | Looking at one saved image or song inside the Library |
+| `backend/setup.py` | Finds FreeLLMAPI and ComfyUI, checks the key and saves it in `backend/.env` |
 | `src/lib/agents.ts` | The 15 image agents and 14 song agents |
 | `src/lib/models.ts` | The models, their memory needs, and which jobs each one can do |
 | `src/store.tsx` | App state, history and the generate flow |

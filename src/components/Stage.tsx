@@ -1,4 +1,4 @@
-import { Bookmark, Download, Check, Pencil, Play, RefreshCw, RotateCcw, TriangleAlert, X } from 'lucide-react'
+import { Bookmark, Download, Check, Pencil, Play, RefreshCw, RotateCcw, TriangleAlert, X, Wrench } from 'lucide-react'
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import { modelName } from '../lib/models'
 import type { Attachment, Creation, Kind, Refined, Settings } from '../lib/types'
@@ -95,7 +95,7 @@ function Result({ creation }: { creation: Creation }) {
 }
 
 export function Stage({ job }: { job: Job }) {
-  const { cancel, retry } = useApp()
+  const { cancel, retry, missing, setBlocked } = useApp()
   if (job.stage === 'check') return <CheckPrompt key={job.attempt} job={job} />
   if (job.stage === 'done') return <Result creation={job.creation} />
   const { req } = job, image = req.kind === 'image'
@@ -107,7 +107,7 @@ export function Stage({ job }: { job: Job }) {
     <Frame name={`failed ${req.kind}`} label="That did not work" role="alert" onClose={cancel}
       view={<TriangleAlert className="oops" size={46} strokeWidth={1.6} />} caption={<><h2>That did not work</h2><p>{job.message}</p></>}
       words={<>{yours}<Told text={refined} lyrics={job.lyrics} /></>}
-      foot={<><button className="pill" onClick={cancel}>Close</button><button className="primary" onClick={() => retry(job)}><RotateCcw size={16} />Try again</button></>} />
+      foot={<><button className="pill" onClick={cancel}>Close</button>{missing.length > 0 && <button className="pill" onClick={() => setBlocked(true)}><Wrench size={15} />See what is missing</button>}<button className="primary" onClick={() => retry(job)}><RotateCcw size={16} />Try again</button></>} />
   )
   if (job.stage === 'refining') return (
     <Frame name={`refining ${req.kind}`} label="Refining your prompt" onClose={cancel}
